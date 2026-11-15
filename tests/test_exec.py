@@ -843,7 +843,7 @@ def test_reading_a_large_input_counts_what_the_box_reads_in(
     for such a run is near the limit when the file was not in memory yet,
     and the interpreter's own when it was, read in by another process. That
     process reads it in a cgroup of its own beside the step's, as the step
-    wrapper's download is charged outside the step's cap: read under the
+    helper's download is charged outside the step's cap: read under the
     cap, by this test's process, which an earlier test's setup moved into
     the step's `main`, the file's pages would be taken back for the copy
     into the box. The run is `accepted` either way."""
@@ -941,9 +941,10 @@ def test_a_key_one_run_adds_is_not_there_for_the_next(run: Any, tmp_path: Path) 
 
 
 def test_a_run_can_watch_no_file(run: Any, tmp_path: Path) -> None:
-    """A cached file is one inode in every box that binds it, so a watch on
-    it would see another grading open it: the box launcher's filter
-    refuses inotify and fanotify, as isolate refuses F_NOTIFY."""
+    """A file boxes share, such as an environment's, is one inode in every
+    box that binds it, so a watch on it would see another grading open it:
+    the box launcher's filter refuses inotify and fanotify, as isolate
+    refuses F_NOTIFY."""
     outputs = by_run(run([("main-1", "notify\n")]))
     assert printed(tmp_path / "work", outputs["main-1"]).splitlines() == [
         "inotify_init ENOSYS",
@@ -1231,12 +1232,18 @@ def exec_apart(work: Path, users: str, group: str) -> int:
     ids=["distinct", "shared"],
 )
 def test_two_steps_at_once_share_a_process_count_only_on_the_same_users(
-    boxes: None, tmp_path: Path, users: tuple[str, str], apart: bool
+    boxes: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    users: tuple[str, str],
+    apart: bool,
 ) -> None:
     """`RLIMIT_NPROC` counts each user's processes across the user
     namespace, every step of one rootless Docker, so two steps given
     distinct box users each fork up to their limit at once, and two given
     the same one share it."""
+    # Eviction takes turns, so it would start the steps apart.
+    monkeypatch.setattr("exec.main.tidy", lambda: None)
     box.set_up_step(box.box_users(), box.step_memory_kb())
     binary = PROGRAM
     works = []
@@ -1849,10 +1856,10 @@ MB = 1024 * 1024
 @pytest.mark.parametrize(
     ("held", "given_mb", "needed_mb"),
     [
-        (None, 256, 144),
-        ("max\n", 256, 144),
-        (f"{256 * MB}\n", 10**6, 144),
-        (f"{10**6 * MB}\n", 256, 144),
+        (None, 384, 192),
+        ("max\n", 384, 192),
+        (f"{384 * MB}\n", 10**6, 192),
+        (f"{10**6 * MB}\n", 384, 192),
     ],
 )
 def test_a_run_the_step_holds_is_let_through(
@@ -1873,7 +1880,7 @@ def test_a_run_the_step_holds_is_let_through(
 
 
 @pytest.mark.parametrize(
-    ("held", "given_mb"), [("max\n", 256), (f"{256 * MB}\n", 10**6)]
+    ("held", "given_mb"), [("max\n", 384), (f"{384 * MB}\n", 10**6)]
 )
 def test_a_run_the_step_cannot_hold_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, held: str, given_mb: int
@@ -1884,10 +1891,10 @@ def test_a_run_the_step_cannot_hold_is_refused(
     memory.write_text(held)
     monkeypatch.setattr(box, "CONTAINER_MEMORY", memory)
     with pytest.raises(shared.PrimitiveError) as raised:
-        box.check_memory(144 * 1024 + 1, given_mb * 1024, "main-1")
+        box.check_memory(192 * 1024 + 1, given_mb * 1024, "main-1")
     assert str(raised.value) == (
-        "the run main-1 needs 145 MB for its memory limits and the files copied "
-        "in beside them, and the step's 256 MB leaves 144 MB for them"
+        "the run main-1 needs 193 MB for its memory limits and the files copied "
+        "in beside them, and the step's 384 MB leaves 192 MB for them"
     )
 
 
@@ -1900,7 +1907,7 @@ def test_a_batch_with_a_run_the_step_cannot_hold_runs_nothing(
     error of the step, not a run the step's limit kills."""
     monkeypatch.setattr(box, "CONTAINER_MEMORY", tmp_path / "none")
     monkeypatch.setenv(box.BOX_USERS_VARIABLE, BOX_USERS)
-    monkeypatch.setenv(box.STEP_MEMORY_VARIABLE, "1136")
+    monkeypatch.setenv(box.STEP_MEMORY_VARIABLE, "1216")
     binary = PROGRAM
     work = tmp_path / "work"
     files = {"main-2": {"data": b"x" * (80 * MB)}}
@@ -1911,154 +1918,3 @@ def test_a_batch_with_a_run_the_step_cannot_hold_runs_nothing(
     assert result["error"].startswith("the run main-2 needs 1041 MB")
     assert "batch" not in result
     assert not (work / "out").exists()
-
-
-# Cached files: in the step's cache, bound into the box, never copied.
-
-
-def cached_work(tmp_path: Path, source: str, stdin: str) -> Path:
-    """A working directory whose one run names `train.csv`, a cached file
-    in the item folder `Wq81` of a step folder elsewhere, which `cache`
-    links to, as the step wrapper lays it out."""
-    work = tmp_path / "work"
-    batch_inputs(work, source, [("main-1", stdin)])
-    item = tmp_path / "cache" / "items" / "step-k2" / "Wq81"
-    item.mkdir(parents=True)
-    (item / "train.csv").write_text("1,2,3\n")
-    (item / "train.csv").chmod(0o444)
-    item.chmod(0o555)
-    (work / "cache").symlink_to(item.parent)
-    document = json.loads((work / "inputs.json").read_text())
-    named = {"train.csv": {"file": "cache/Wq81/train.csv"}}
-    document["batch"][0]["inputs"]["files"] = {"files": named}
-    (work / "inputs.json").write_text(json.dumps(document))
-    return work
-
-
-def test_a_cached_file_is_read_through_the_steps_cache_link(tmp_path: Path) -> None:
-    work = cached_work(tmp_path, "", "")
-    (item,) = inputs.read_inputs(work)[0].programs
-    found = (tmp_path / "cache" / "items" / "step-k2" / "Wq81").resolve()
-    assert item.files == {"train.csv": found / "train.csv"}
-    assert item.cached == found
-    assert box.box_size_kb(item, 8, recipes.recipe("c")) == item.memory_limit_kb + 8
-    assert (
-        box.box_size_kb(item, 8, recipes.recipe("r"))
-        == item.memory_limit_kb + 72 * 1024 + 8
-    )
-    assert box.cache_binding(item.cached) == [f"--dir=cache={found}:noexec"]
-    assert box.cache_binding(None) == []
-
-
-@pytest.mark.parametrize(
-    "path",
-    [
-        "cache/Wq81",
-        "cache/Wq81/deeper/train.csv",
-        "cache/Wq81/../../in/1/source/main.py",
-        "cache/../in/1/source/main.py",
-        "in/../cache/Wq81/train.csv",
-        "cache/Wq81/away",
-    ],
-)
-def test_a_cached_file_not_straight_in_an_item_folder_is_refused(
-    tmp_path: Path, path: str
-) -> None:
-    work = cached_work(tmp_path, "", "")
-    item = tmp_path / "cache" / "items" / "step-k2" / "Wq81"
-    item.chmod(0o755)
-    (item / "deeper").mkdir()
-    (item / "deeper" / "train.csv").write_text("x")
-    (item / "away").symlink_to(work / "in" / "1" / "source" / "main.py")
-    with pytest.raises(shared.PrimitiveError) as raised:
-        inputs.in_file(work, {"file": path}, "the file")
-    assert str(raised.value) in (
-        "the file is not a cached file of an item",
-        "the file is outside in/",
-        "the file is not in the working directory",
-    )
-
-
-def test_cached_files_of_two_items_in_one_run_are_refused(tmp_path: Path) -> None:
-    work = cached_work(tmp_path, "", "")
-    other = tmp_path / "cache" / "items" / "step-k2" / "Zr3"
-    other.mkdir()
-    (other / "test.csv").write_text("4\n")
-    document = json.loads((work / "inputs.json").read_text())
-    loads = {"test.csv": {"file": "cache/Zr3/test.csv"}}
-    document["batch"][0]["inputs"]["loads"] = {"files": loads}
-    (work / "inputs.json").write_text(json.dumps(document))
-    with pytest.raises(shared.PrimitiveError) as raised:
-        inputs.read_inputs(work)
-    assert (
-        str(raised.value) == "the run main-1 names cached files of more than one item"
-    )
-
-
-def test_an_item_folder_holding_another_runs_file_is_refused(tmp_path: Path) -> None:
-    """The run's item folder is bound whole into its box, so one that also
-    holds a file not the run's own would put that file in its box."""
-    work = cached_work(tmp_path, "", "")
-    item = tmp_path / "cache" / "items" / "step-k2" / "Wq81"
-    item.chmod(0o755)
-    (item / "answer").write_text("main-2's")
-    with pytest.raises(shared.PrimitiveError) as raised:
-        inputs.read_inputs(work)
-    assert str(raised.value) == (
-        "the run main-1 has an item folder in the cache that also holds "
-        "'answer', a file not its own"
-    )
-
-
-def test_a_cached_stdin_may_share_the_runs_item_folder(tmp_path: Path) -> None:
-    work = cached_work(tmp_path, "", "")
-    item = tmp_path / "cache" / "items" / "step-k2" / "Wq81"
-    item.chmod(0o755)
-    (item / "input").write_text("1\n")
-    document = json.loads((work / "inputs.json").read_text())
-    document["batch"][0]["inputs"]["stdin"] = {"file": "cache/Wq81/input"}
-    (work / "inputs.json").write_text(json.dumps(document))
-    (read,) = inputs.read_inputs(work)[0].programs
-    assert read.cached == item.resolve()
-
-
-def test_a_cached_file_is_placed_as_a_link_into_the_bound_folder(
-    tmp_path: Path,
-) -> None:
-    item = tmp_path / "Wq81"
-    item.mkdir()
-    (item / "train.csv").write_text("1")
-    (tmp_path / "answer").write_text("2")
-    cwd = tmp_path / "run"
-    files = {"data": item / "train.csv", "answer": tmp_path / "answer"}
-    box.place_files(cwd, files, item)
-    assert (cwd / "data").readlink() == Path("/cache/train.csv")
-    assert not (cwd / "answer").is_symlink()
-    assert (cwd / "answer").read_text() == "2"
-
-
-def test_a_cached_file_is_bound_into_the_box_read_only_and_never_copied(
-    boxes: None, tmp_path: Path
-) -> None:
-    """The run reads the file through its link to the item folder, bound
-    as `/cache`, and can neither change the file nor add one beside it.
-    What `/proc/self/mountinfo` shows of the bound folder's own path is
-    printed for the record."""
-    binary = PROGRAM
-    work = cached_work(tmp_path, binary, "cached\ntrain.csv\n")
-    assert main(["exec", str(work)]) == 0
-    outputs = by_run(json.loads((work / "outputs.json").read_text()))["main-1"]
-    assert outputs["outcome"] == "accepted", printed(work, outputs)
-    lines = printed(work, outputs).splitlines()
-    print("\n".join(lines))
-    assert lines[0] == "/cache/train.csv 1,2,3"
-    refused = [line.split() for line in lines[1:4]]
-    assert all(r[0] == "refused" for r in refused), lines
-    assert {int(r[1]) for r in refused} <= {errno.EACCES, errno.EPERM, errno.EROFS}
-    mount = next(line.split() for line in lines if line.startswith("mount "))
-    assert mount[1].endswith("/items/step-k2/Wq81")
-    assert {"ro", "noexec"} <= set(mount[2].split(","))
-    assert lines[-1] == "listing train.csv"
-    item = tmp_path / "cache" / "items" / "step-k2" / "Wq81"
-    assert (item / "train.csv").read_text() == "1,2,3\n"
-    assert (item / "train.csv").stat().st_mode & 0o777 == 0o444

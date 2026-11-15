@@ -20,7 +20,6 @@ from typing import Any
 import pytest
 
 from exec import box, inputs, programs, report, shared
-from exec.compile import recipes
 from exec.main import main
 from support import (
     BOX_USERS,
@@ -581,9 +580,10 @@ def test_a_key_a_program_adds_is_refused(run: Any) -> None:
 
 
 def test_a_program_can_watch_no_file(run: Any) -> None:
-    """A cached file is one inode in every box that binds it, so a watch on
-    it would see another grading open it: the box launcher's filter
-    refuses inotify and fanotify, as isolate refuses F_NOTIFY."""
+    """A file boxes share, such as an environment's, is one inode in every
+    box that binds it, so a watch on it would see another grading open it:
+    the box launcher's filter refuses inotify and fanotify, as isolate
+    refuses F_NOTIFY."""
     programs = {"a": program("notify", manifest=NOTES)}
     assert json.loads(one(run, programs, [])["a"]["message"]) == {
         "inotify_init": "ENOSYS",
@@ -975,10 +975,10 @@ MB = 1024 * 1024
 @pytest.mark.parametrize(
     ("held", "given_mb", "needed_mb"),
     [
-        (None, 256, 144),
-        ("max\n", 256, 144),
-        (f"{256 * MB}\n", 10**6, 144),
-        (f"{10**6 * MB}\n", 256, 144),
+        (None, 384, 192),
+        ("max\n", 384, 192),
+        (f"{384 * MB}\n", 10**6, 192),
+        (f"{10**6 * MB}\n", 384, 192),
     ],
 )
 def test_a_run_the_step_holds_is_let_through(
@@ -999,7 +999,7 @@ def test_a_run_the_step_holds_is_let_through(
 
 
 @pytest.mark.parametrize(
-    ("held", "given_mb"), [("max\n", 256), (f"{256 * MB}\n", 10**6)]
+    ("held", "given_mb"), [("max\n", 384), (f"{384 * MB}\n", 10**6)]
 )
 def test_a_run_the_step_cannot_hold_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, held: str, given_mb: int
@@ -1010,10 +1010,10 @@ def test_a_run_the_step_cannot_hold_is_refused(
     memory.write_text(held)
     monkeypatch.setattr(box, "CONTAINER_MEMORY", memory)
     with pytest.raises(shared.PrimitiveError) as raised:
-        box.check_memory(144 * 1024 + 1, given_mb * 1024, "main-1")
+        box.check_memory(192 * 1024 + 1, given_mb * 1024, "main-1")
     assert str(raised.value) == (
-        "the run main-1 needs 145 MB for its memory limits and the files copied "
-        "in beside them, and the step's 256 MB leaves 144 MB for them"
+        "the run main-1 needs 193 MB for its memory limits and the files copied "
+        "in beside them, and the step's 384 MB leaves 192 MB for them"
     )
 
 
@@ -1022,12 +1022,12 @@ def test_a_run_whose_programs_together_do_not_fit_runs_nothing(
 ) -> None:
     """The programs run side by side, so their memory limits and copies are
     added up: two of 512 MB, each of which fits alone, do not fit together
-    in what a step of 1136 MB leaves, and the batch is refused before any
+    in what a step of 1216 MB leaves, and the batch is refused before any
     program runs, an error of the step, not a program the step's limit
     kills."""
     monkeypatch.setattr(box, "CONTAINER_MEMORY", tmp_path / "none")
     monkeypatch.setenv(box.BOX_USERS_VARIABLE, BOX_USERS)
-    monkeypatch.setenv(box.STEP_MEMORY_VARIABLE, "1136")
+    monkeypatch.setenv(box.STEP_MEMORY_VARIABLE, "1216")
     work = tmp_path / "work"
     played = game("guess", entrant_memory_limit=512, judge_memory_limit=512)
     batch_inputs(work, [("main-1", played, GAME_LINKS)])
@@ -1035,132 +1035,3 @@ def test_a_run_whose_programs_together_do_not_fit_runs_nothing(
     result = json.loads((work / "outputs.json").read_text())
     assert result["error"].startswith("the run main-1 needs 1025 MB")
     assert not (work / "out").exists()
-
-
-# Cached files: in the step's cache, bound into the box, never copied.
-
-
-def cache_the_secret(work: Path) -> Path:
-    """Move the judge's `secret` of the one item into an item folder of a
-    step's cache elsewhere, which `cache` links to, as the step wrapper lays
-    it out, and name it there; return the item folder."""
-    item = work.parent / "cache" / "items" / "step-k2" / "Wq81"
-    item.mkdir(parents=True)
-    (work / "in" / "1" / "judge" / "files" / "secret").rename(item / "secret")
-    (item / "secret").chmod(0o444)
-    item.chmod(0o555)
-    (work / "cache").symlink_to(item.parent)
-    document = json.loads((work / "inputs.json").read_text())
-    judge = document["batch"][0]["inputs"]["programs"]["programs"]["judge"]
-    judge["files"] = {"files": {"secret": {"file": "cache/Wq81/secret"}}}
-    (work / "inputs.json").write_text(json.dumps(document))
-    return item
-
-
-def test_a_cached_file_is_read_through_the_steps_cache_link(tmp_path: Path) -> None:
-    work = tmp_path / "work"
-    batch_inputs(work, [("main-1", game("guess"), GAME_LINKS)])
-    item = cache_the_secret(work).resolve()
-    read = inputs.read_inputs(work)[0]
-    assert read.form == "programs"
-    programs = read.programs
-    judge = next(entry for entry in programs if entry.name == "judge")
-    assert judge.files == {"secret": item / "secret"}
-    assert judge.cached == item
-    assert box.box_size_kb(judge, 8, recipes.recipe("python")) == (
-        judge.memory_limit_kb + 8
-    )
-
-
-def test_cached_files_of_two_items_in_one_program_are_refused(tmp_path: Path) -> None:
-    work = tmp_path / "work"
-    spec = program("noop", files={"a": b"1", "b": b"2"})
-    batch_inputs(work, [("main-1", {"solo": spec}, [])])
-    step = tmp_path / "cache" / "items" / "step-k2"
-    for name, folder in (("a", "Wq81"), ("b", "Zr3")):
-        (step / folder).mkdir(parents=True)
-        (step / folder / name).write_text(name)
-    (work / "cache").symlink_to(step)
-    document = json.loads((work / "inputs.json").read_text())
-    solo = document["batch"][0]["inputs"]["programs"]["programs"]["solo"]
-    solo["files"] = {
-        "files": {
-            "a": {"file": "cache/Wq81/a"},
-            "b": {"file": "cache/Zr3/b"},
-        }
-    }
-    (work / "inputs.json").write_text(json.dumps(document))
-    with pytest.raises(shared.PrimitiveError) as raised:
-        inputs.read_inputs(work)
-    assert str(raised.value) == (
-        "the program solo of run main-1 names cached files of more than one item"
-    )
-
-
-def test_a_judge_reads_a_cached_file_bound_into_its_box(
-    boxes: None, tmp_path: Path
-) -> None:
-    work = tmp_path / "work"
-    batch_inputs(work, [("main-1", game("guess"), GAME_LINKS)])
-    item = cache_the_secret(work)
-    assert main(["interact", str(work)]) == 0
-    done = Batch(work, json.loads((work / "outputs.json").read_text()))
-    assert "error" not in done.document, done.document
-    assert done.outputs["main-1"]["outcome"] == "accepted"
-    assert done.facts("main-1")["judge"]["verdict"] == "0"
-    assert (item / "secret").read_bytes() == SECRET["secret"]
-
-
-def cache_named_files(work: Path, name: str, item: str) -> Path:
-    """Move every named file of program `name` of the one item into its own
-    item folder `item` of a step's cache elsewhere, which `cache` links to,
-    and name them there; return the item folder."""
-    step = work.parent / "cache" / "items" / "step-k2"
-    folder = step / item
-    folder.mkdir(parents=True)
-    if not (work / "cache").exists():
-        (work / "cache").symlink_to(step)
-    document = json.loads((work / "inputs.json").read_text())
-    inputs = document["batch"][0]["inputs"]["programs"]["programs"][name]
-    for file_name in inputs["files"]["files"]:
-        (work / "in" / "1" / name / "files" / file_name).rename(folder / file_name)
-        inputs["files"]["files"][file_name] = {"file": f"cache/{item}/{file_name}"}
-    (work / "inputs.json").write_text(json.dumps(document))
-    return folder
-
-
-def test_an_item_folder_holding_another_programs_file_is_refused(
-    tmp_path: Path,
-) -> None:
-    """Each program's cached files are in an item folder of its own, bound
-    whole into its box: one that also holds a file of another program's
-    would put that file in this one's box, so it is refused."""
-    work = tmp_path / "work"
-    batch_inputs(work, [("main-1", game("guess"), GAME_LINKS)])
-    folder = cache_named_files(work, "judge", "Wq81")
-    (folder / "entrants-own").write_text("not the judge's")
-    with pytest.raises(shared.PrimitiveError) as raised:
-        inputs.read_inputs(work)
-    assert str(raised.value) == (
-        "the program judge of run main-1 has an item folder in the cache that "
-        "also holds 'entrants-own', a file not its own"
-    )
-
-
-def test_a_program_sees_only_its_own_cached_files(boxes: None, tmp_path: Path) -> None:
-    """Two programs of one run, each with a cached file in an item folder of
-    its own: each box's `/cache` holds its own file alone."""
-    work = tmp_path / "work"
-    programs = {
-        "judge": program("list /cache", manifest=NOTES, files={"answer": b"7"}),
-        "entrant": program("list /cache", manifest=NOTES, files={"input": b"1"}),
-    }
-    batch_inputs(work, [("main-1", programs, [])])
-    cache_named_files(work, "judge", "Wq81")
-    cache_named_files(work, "entrant", "Zr3")
-    assert main(["interact", str(work)]) == 0
-    done = Batch(work, json.loads((work / "outputs.json").read_text()))
-    assert "error" not in done.document, done.document
-    facts = done.facts("main-1")
-    assert json.loads(facts["judge"]["message"]) == ["answer"]
-    assert json.loads(facts["entrant"]["message"]) == ["input"]

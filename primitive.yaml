@@ -1,6 +1,7 @@
 title: Run programs
 description: Compiles one program, or several linked by pipes, once, runs them under limits, and records how each ended.
 schema_version: 6
+command: [/usr/local/bin/exec]
 batch: true
 network: false
 cache: true
@@ -8,7 +9,7 @@ forms:
   one:
     description: Compiles a program once, runs it under limits and records its output, time and memory.
     outputs_from: manifest
-    limits: {time_ms: 2000, cpu_ms: 2000, memory_mb: 1648, pids: 160, output_mb: 64, gpus: 0, once_time_ms: 40000}
+    limits: {time_ms: 2000, cpu_ms: 2000, memory_mb: 1728, pids: 160, output_mb: 64, gpus: 0, once_time_ms: 40000}
     limits_from:
       time_ms: {input: time_limit, scale: 2000, add: 3000}
       cpu_ms: {input: time_limit, scale: 2000, add: 3000}
@@ -17,7 +18,7 @@ forms:
       environment:
         type: file
         runs: false
-        description: The locked environment and its cached pieces for this platform.
+        description: The locked environment for this platform, with a link to each of its pieces.
       source:
         type: folder
         runs: true
@@ -113,7 +114,7 @@ forms:
   programs:
     description: Compiles programs once, runs them side by side, linked by pipes, each under its own limits, and records how each one ended.
     outputs_from: programs
-    limits: {time_ms: 4000, cpu_ms: 4000, memory_mb: 1648, pids: 1056, output_mb: 64, gpus: 0, once_time_ms: 40000}
+    limits: {time_ms: 4000, cpu_ms: 4000, memory_mb: 1728, pids: 1056, output_mb: 64, gpus: 0, once_time_ms: 40000}
     limits_from:
       time_ms: {max: programs.time_limit, scale: 4000, add: 6000}
       cpu_ms: {max: programs.time_limit, scale: 4000, add: 6000}
@@ -122,7 +123,7 @@ forms:
       environment:
         type: file
         runs: false
-        description: The locked environment and its cached pieces for this platform.
+        description: The locked environment for this platform, with a link to each of its pieces.
       programs:
         type: programs
         description: The programs to run side by side, one to eight, by the names the step gives them.
@@ -211,12 +212,12 @@ forms:
           compile_error: a program's source does not compile, so nothing runs
   build:
     description: Compiles a program and runs nothing, so saving a task can check that its programs compile.
-    limits: {time_ms: 1000, cpu_ms: 1000, memory_mb: 1648, pids: 160, output_mb: 64, gpus: 0, once_time_ms: 40000}
+    limits: {time_ms: 1000, cpu_ms: 1000, memory_mb: 1728, pids: 160, output_mb: 64, gpus: 0, once_time_ms: 40000}
     inputs:
       environment:
         type: file
         runs: false
-        description: The locked environment and its cached pieces for this platform.
+        description: The locked environment for this platform, with a link to each of its pieces.
       source:
         type: folder
         runs: true

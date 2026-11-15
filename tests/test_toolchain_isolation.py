@@ -43,7 +43,7 @@ def test_a_python_package_change_reuses_the_c_program_without_its_toolchain(
     python["fingerprint"] = hashlib.sha256(
         json.dumps(["/env", *sorted(hashes)], separators=(",", ":")).encode()
     ).hexdigest()
-    lock["pieces"][digest] = "in/extra.whl"
+    lock["pieces"][digest] = "file:///work/in/extra.whl"
     path.write_text(json.dumps(lock))
 
     second = by_run(run_image(work))

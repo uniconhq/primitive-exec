@@ -1,16 +1,14 @@
 """The machine's cache of compiled programs, in the step's `/cache`
-volume beside the wrapper's folders:
+volume:
 
     /cache/programs/<key>/program      the compiled program, mode 0444
     /cache/programs/<key>/result.json  {outcome, log, program_sha256, created}
     /cache/locks/programs-<key>.lock   held while a step looks up, compiles,
                                        stores or copies it out
 
-The wrapper lays the cache out for a step that is given one, sweeps a
-folder a compile left half made, `programs/<key>.<anything>`, once its lock
-is free, and evicts the least recently used folders, by their mtime,
-skipping one whose lock is held. Only exec, as root, writes here; no box
-sees `programs/`.
+exec lays the cache out and holds it to its cap at the start of each step
+(`exec.compile.evict`). Only exec, as root, writes here; no box sees
+`programs/`.
 """
 
 import contextlib
@@ -54,9 +52,8 @@ class Cached:
 
 
 def in_use() -> bool:
-    """Whether the step has the machine's cache: the wrapper lays out
-    `programs/` in it for a step given one."""
-    return (CACHE / "programs").is_dir() and (CACHE / "locks").is_dir()
+    """Whether the step has the machine's cache volume."""
+    return CACHE.is_dir()
 
 
 def toolchain() -> str:
@@ -112,19 +109,24 @@ def file_sha256(path: Path) -> str:
 def locked(
     key: str, *, kind: str = "programs", shared: bool = False, wait: bool = True
 ) -> Iterator[None]:
-    """Hold `locks/programs-<key>.lock` for the block: the wrapper evicts no
-    folder whose lock is held, and a second step with the same source waits
-    for the first to store its compile. Without `wait`, a lock someone else
-    holds raises `BlockingIOError` at once."""
-    with held(CACHE / "locks" / f"{kind}-{key}.lock", key, shared, wait):
+    """Hold `locks/programs-<key>.lock` for the block: no folder whose lock is
+    held is evicted, and a second step with the same source waits for the
+    first to store its compile. Without `wait`, a lock someone else holds
+    raises `BlockingIOError` at once."""
+    with held(lock_file(kind, key), key, shared, wait):
         yield
+
+
+def lock_file(kind: str, key: str) -> Path:
+    """The lock of the folder `<kind>/<key>`."""
+    return CACHE / "locks" / f"{kind}-{key}.lock"
 
 
 @contextlib.contextmanager
 def store_locked() -> Iterator[None]:
     """Hold `locks/store.lock` shared for the block, while an environment is
-    assembled: the wrapper frees no store entry while it is held, since one
-    just unpacked is listed in no folder's `ready.json` yet."""
+    assembled: no store entry is freed while it is held, since one just
+    unpacked is listed in no folder's `ready.json` yet."""
     with held(CACHE / "locks" / "store.lock", "the store", True, True):
         yield
 
@@ -132,9 +134,9 @@ def store_locked() -> Iterator[None]:
 @contextlib.contextmanager
 def held(path: Path, what: str, shared: bool, wait: bool) -> Iterator[None]:
     """Hold the flock on `path`, shared or exclusive, for the block. The lock
-    holds only while its path still names the file locked, since the
-    wrapper's sweep removes a lock no one holds; a removed one is taken
-    again under its new file."""
+    holds only while its path still names the file locked, since the sweep
+    removes a lock no one holds; a removed one is taken again under its new
+    file."""
     while True:
         try:
             descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CREAT, 0o444)
@@ -163,8 +165,8 @@ def look_up(key: str, program: Path) -> Cached | None:
     """The compile stored under `key`, its program copied to `program` and
     checked against its SHA-256, or None when there is none. A folder that
     does not hold what it says is removed, so the program is compiled and
-    stored again. The folder's mtime is its last use, which the wrapper
-    evicts by, so a hit touches it. Called with the key's lock held."""
+    stored again. The folder's mtime is its last use, which eviction goes
+    by, so a hit touches it. Called with the key's lock held."""
     folder = CACHE / "programs" / key
     try:
         found = read_result(folder / "result.json")
@@ -255,10 +257,13 @@ def store(key: str, outcome: str, log: str, program: Path | None) -> None:
 
 
 def discard(path: Path) -> None:
-    """Remove a folder of the cache, if it is there and can be: one left
-    behind is a miss again, or swept by the wrapper."""
+    """Remove a file or folder exec made, its read-only folders too, if it is
+    there and can be: one left behind is a miss again, or swept."""
     with contextlib.suppress(OSError):
         if path.is_dir() and not path.is_symlink():
-            shutil.rmtree(path)
+            for parent, _, _ in path.walk():
+                with contextlib.suppress(OSError):
+                    parent.chmod(0o700)
+            shutil.rmtree(path, ignore_errors=True)
         else:
             path.unlink()

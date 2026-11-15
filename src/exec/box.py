@@ -49,15 +49,10 @@ BOX_CGROUPS = STEP_CGROUP / "isolate"
 CONTAINER_MEMORY = CGROUP / "memory.max"
 """The container's memory limit in bytes, or `max` for none: the machine's
 slot, which the step's own memory is never more than outside the tests."""
-STEP_MEMORY_KB = 112 * 1024
+STEP_MEMORY_KB = 192 * 1024
 """What the step needs of its memory beside the boxes and the copies, at
-the least: the image's step wrapper, unicon-step, the container's first
-process, whose peak was measured at about 35 MB with 48 MB allowed for it,
-then the primitive itself, isolate, and the kernel's own use, 64 MB."""
+the least: exec itself, isolate and the kernel's own use."""
 STEP_MEMORY_VARIABLE = "UNICON_STEP_MEMORY_MB"
-CACHE_MOUNT = "/cache"
-"""Where a box sees the item folder of the step's cache that its cached
-named files are in, bound read-only."""
 CONTROLLERS = "+cpu +memory"
 BOX_DEV = Path("/run/boxdev")
 """The `/dev` every box gets in place of the container's, which in a
@@ -140,30 +135,19 @@ NOT_STARTED = Run("RE", 127, 0.0, 0, 0)
 """A run that could not start, for its command line: a `runtime_error`."""
 
 
-def cache_binding(folder: Path | None) -> list[str]:
-    """isolate's option binding an item folder of the step's cache into the
-    box as `CACHE_MOUNT`, read-only, as isolate binds by default, and never
-    executable, or none for no folder."""
-    if folder is None:
-        return []
-    return [f"--dir={CACHE_MOUNT.lstrip('/')}={folder}:noexec"]
-
-
 def box_size_kb(entry: Entry, program_kb: int, own: Recipe) -> int:
     """The size of a program's box tmpfs, in kilobytes: its box's memory,
     the memory limit and the recipe's headroom beside it, which holds what
     the program writes there before the size does, as every page it writes
     is charged to the box's memory, plus the program, `program_kb` in the
     box, and the named files exec copies in, which are charged to exec's,
-    each to whole 4 KB pages. A cached named file is not copied but bound
-    in."""
+    each to whole 4 KB pages."""
     named = [*entry.files.values(), *entry.loads.values()]
-    copied = [path for path in named if path.parent != entry.cached]
     return (
         entry.memory_limit_kb
         + own.headroom_kb
         + program_kb
-        + sum(4 * -(-path.stat().st_size // 4096) for path in copied)
+        + sum(4 * -(-path.stat().st_size // 4096) for path in named)
     )
 
 
@@ -195,7 +179,7 @@ def held_memory_kb(memory_kb: int) -> int:
     return memory_kb
 
 
-def place_files(cwd: Path, files: dict[str, Path], cached: Path | None) -> None:
+def place_files(cwd: Path, files: dict[str, Path]) -> None:
     """Copy each named file into the run's working directory under its name,
     readable and not writable, before the run's clock starts, so the program
     opens `answer` or `input` as a plain relative path.
@@ -203,17 +187,10 @@ def place_files(cwd: Path, files: dict[str, Path], cached: Path | None) -> None:
     Each run gets copies of its own, which go with its box, and nothing is
     read back from them, so a run that makes its copy writable again, as the
     copy's owner may, changes only what it reads itself.
-
-    A file in `cached`, the item folder of the step's cache bound into the
-    box, is not copied: its name is a link to it there, `CACHE_MOUNT`/<its
-    name>, which the run reads and cannot change.
     """
     cwd.mkdir(mode=0o755)
     for name, source in files.items():
         placed = cwd / name
-        if source.parent == cached:
-            placed.symlink_to(Path(CACHE_MOUNT) / source.name)
-            continue
         try:
             shutil.copyfile(source, placed)
         except OSError as error:

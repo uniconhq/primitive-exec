@@ -5,6 +5,8 @@ import shutil
 import sys
 from pathlib import Path
 
+from exec.compile import cache
+from exec.compile.evict import tidy
 from exec.inputs import read_inputs
 from exec.programs import run_batch
 from exec.report import write_json
@@ -12,8 +14,9 @@ from exec.shared import SCHEMA_VERSION, PrimitiveError, no_room
 
 
 def main(argv: list[str]) -> int:
-    """Run every item `inputs.json` names and write `outputs.json`: a batch's
-    outputs, or the outputs alone of inputs given alone.
+    """Hold the machine's cache to its cap, then run every item `inputs.json`
+    names and write `outputs.json`: a batch's outputs, or the outputs alone
+    of inputs given alone.
 
     Exits 0 whenever `outputs.json` was written, error or not; the harness
     reads the outcomes and any error from that file. A write the step's
@@ -21,8 +24,10 @@ def main(argv: list[str]) -> int:
     what exec wrote for the runs is removed first, so `outputs.json` has
     room.
     """
-    root = Path(argv[1]) if len(argv) > 1 else Path("/work")
+    root = Path(argv[1])
     try:
+        if cache.in_use():
+            tidy()
         items = read_inputs(root)
         batch = run_batch(root, items)
         document: dict[str, object] = (

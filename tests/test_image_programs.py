@@ -18,6 +18,7 @@ import yaml
 
 from support import (
     BOX_USERS,
+    CACHE_CAP_BYTES,
     GAME_LINKS,
     GUESSES,
     ISOLATE_LIMITS,
@@ -170,19 +171,19 @@ def test_programs_the_container_cannot_hold_together_are_an_error_of_the_step(
     tmp_path: Path, run_image: RunImage
 ) -> None:
     """Two programs of 512 MB each, side by side, with their copies and the
-    step's own room, do not fit a step of 1136 MB, the least the declaration
-    gives: exec says so before any program runs, rather than leave the
+    step's own room, do not fit a step of 1216 MB, the compile box's and the
+    step's own: exec says so before any program runs, rather than leave the
     step's limit to kill one and be read as its own memory limit."""
     played = game("guess", entrant_memory_limit=512, judge_memory_limit=512)
     items: list[TestItem] = [("main-1", played, GAME_LINKS)]
     batch_inputs(tmp_path / "work", items)
-    limits = container_limits(items) | {"memory_mb": 1136}
+    limits = container_limits(items) | {"memory_mb": 1216}
     result = run_image(tmp_path / "work", limits)
     assert result["error"].startswith("the run main-1 needs 1025 MB")
-    assert "step's 1136 MB leaves 1024 MB" in result["error"]
+    assert "step's 1216 MB leaves 1024 MB" in result["error"]
 
 
-EXEC_LIMITS = {"time_ms": 13000, "cpu_ms": 13000, "memory_mb": 1136, "pids": 160}
+EXEC_LIMITS = {"time_ms": 13000, "cpu_ms": 13000, "memory_mb": 1264, "pids": 160}
 """What the harness gives an exec step running the verdict script per item,
 by exec's `limits_from`, under the workflow's time limit of 5 s and 64 MB;
 `ONCE_TIME_MS` is added once for the batch."""
@@ -310,6 +311,7 @@ def test_the_in_process_tests_pass_in_the_test_container(
     subprocess.run([*build, str(ROOT)], check=True, capture_output=True)
     command = ["docker", "run", "--rm", "--privileged", *ISOLATE_LIMITS]
     command += [f"--env=UNICON_BOX_USERS={BOX_USERS}"]
+    command += [f"--env=UNICON_CACHE_CAP_BYTES={CACHE_CAP_BYTES}"]
     command += [f"--env=UNICON_STEP_MEMORY_MB={STEP_MEMORY_MB}"]
     command += [
         "--volume",

@@ -11,6 +11,7 @@ import os
 import shutil
 import stat
 import tarfile
+import tempfile
 import threading
 import time
 import zipfile
@@ -140,7 +141,7 @@ def setup_environment(
                 "version": 3,
                 "prefix": "/env",
                 "platform": "linux-aarch64",
-                "pieces": {digest: wheel.name},
+                "pieces": {digest: wheel.as_uri()},
                 "languages": {
                     "python": {
                         "fingerprint": "a" * 64,
@@ -255,7 +256,7 @@ def test_maven_jars_and_npm_packages_are_placed_from_the_store(
         ],
     )
     document = json.loads(lock.read_text())
-    document["pieces"] |= {jar_digest: jar.name, npm_digest: tarball.name}
+    document["pieces"] |= {jar_digest: jar.as_uri(), npm_digest: tarball.as_uri()}
     language = document["languages"]["python"]
     language["maven"] = [
         {"sha256": jar_digest, "file_name": "lib-1.0.jar", "size": 6},
@@ -312,7 +313,7 @@ def test_a_jar_or_npm_package_placed_outside_its_folder_is_refused(
     piece.write_bytes(b"x")
     digest = hashlib.sha256(b"x").hexdigest()
     document = json.loads(lock.read_text())
-    document["pieces"][digest] = piece.name
+    document["pieces"][digest] = piece.as_uri()
     shape = {
         "sha256": digest,
         "size": 1,
@@ -360,7 +361,8 @@ def stored_together(
 
     def store() -> None:
         try:
-            found.append(environment.stored_wheels(root, lock))
+            fetched = Path(tempfile.mkdtemp(dir=root))
+            found.append(environment.stored_wheels(fetched, lock))
         except Exception as error:
             found.append(error)
 
@@ -384,7 +386,7 @@ def test_two_steps_storing_one_wheel_at_once_both_take_one_whole_copy(
     stored = cache.CACHE / "store" / "wheels" / digest / WHEEL
     copy = shutil.copyfile
     for _ in range(20):
-        environment.remove(stored.parent)
+        cache.discard(stored.parent)
         found = stored_together(root, read, monkeypatch, copy)
         assert found == [[stored], [stored]]
         assert stored.read_bytes() == wheel.read_bytes()
@@ -418,7 +420,7 @@ def test_two_packages_installing_one_file_are_refused(
 def test_the_store_lock_is_held_shared_while_a_folder_is_assembled(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The wrapper frees no store entry while `locks/store.lock` is held,
+    """Eviction frees no store entry while `locks/store.lock` is held,
     and an entry unpacked for a folder is listed nowhere until the folder
     is whole, so the lock is held shared while the folder is assembled and
     released once it is."""
@@ -573,7 +575,7 @@ def test_two_toolchain_lines_give_two_folders_and_neither_waits_on_the_other(
 def test_a_toolchain_line_that_is_not_a_sha256_is_a_named_step_fault(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The wrapper discards a folder whose name is not two SHA-256s, so an
+    """The sweep discards a folder whose name is not two SHA-256s, so an
     image whose line is not one assembles none."""
     root, lock, _, _ = setup_environment(tmp_path, monkeypatch)
     cache.TOOLCHAIN.write_text("tools\n")
@@ -582,14 +584,23 @@ def test_a_toolchain_line_that_is_not_a_sha256_is_a_named_step_fault(
             pytest.fail("a folder cannot be named by this line")
 
 
-def test_a_missing_piece_is_a_primitive_fault(
+def test_a_wrong_or_missing_piece_is_a_primitive_fault(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A piece is fetched from its link into a folder of the step's own,
+    removed after, and checked against its SHA-256 and size."""
     root, lock, wheel, _ = setup_environment(tmp_path, monkeypatch)
-    wheel.unlink()
+    wheel.write_bytes(b"not the wheel")
     with pytest.raises(PrimitiveError, match="does not match"):
         with assembled(root, lock, "python"):
+            pytest.fail("an environment with wrong bytes cannot run")
+    wheel.unlink()
+    with pytest.raises(
+        PrimitiveError, match=r"piece [0-9a-f]{64} could not be fetched"
+    ):
+        with assembled(root, lock, "python"):
             pytest.fail("an environment with missing bytes cannot run")
+    assert list(root.glob("pieces-*")) == []
 
 
 def test_a_step_that_finds_the_folder_unready_never_queues_behind_its_readers(
@@ -707,7 +718,7 @@ def test_a_malformed_conda_record_is_a_named_step_fault(tmp_path: Path) -> None:
         asyncio.run(
             environment.install_conda(
                 tmp_path,
-                {digest: piece.name},
+                {digest: piece.as_uri()},
                 records,
                 tmp_path / "target",
                 "linux-aarch64",
@@ -846,12 +857,13 @@ def test_a_missing_or_wrong_conda_piece_is_a_step_fault(tmp_path: Path) -> None:
                 tmp_path, {}, records, tmp_path / "target", "linux-aarch64"
             )
         )
-    (tmp_path / digest).write_bytes(b"x")
+    piece = tmp_path / "piece"
+    piece.write_bytes(b"x")
     with pytest.raises(PrimitiveError, match="does not match"):
         asyncio.run(
             environment.install_conda(
                 tmp_path,
-                {digest: digest},
+                {digest: piece.as_uri()},
                 records,
                 tmp_path / "target",
                 "linux-aarch64",
