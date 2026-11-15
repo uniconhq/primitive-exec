@@ -1022,7 +1022,7 @@ def boxes(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def machine_cache(boxes: None) -> Iterator[Path]:
-    """The machine's cache at `/cache`, laid out as the wrapper lays it out
+    """The machine's cache at `/cache`, laid out as exec lays it out
     for a step given one, and removed after."""
     for name in ("programs", "locks"):
         (cache.CACHE / name).mkdir(parents=True, exist_ok=True)
@@ -1282,9 +1282,9 @@ def test_the_compiler_cannot_read_outside_its_box(
 def test_the_compiler_reads_nothing_of_the_steps_environment(
     machine_cache: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str
 ) -> None:
-    """The step's environment, where the wrapper holds the door's token,
-    reaches no compile: a source including a process's environment is told
-    none of it, the compiler's own being empty in its box."""
+    """The step's environment reaches no compile: a source including a
+    process's environment is told none of it, the compiler's own being
+    empty in its box."""
     monkeypatch.setenv("UNICON_DATA_TOKEN", "secret-token")
     text = f'#include "{path}"\nint main(void) {{ return 0; }}\n'
     outputs = compile_step(tmp_path, text, "c")
@@ -1357,9 +1357,9 @@ def test_a_cached_compile_that_is_not_whole_is_compiled_again(
 def test_without_the_cache_the_locked_environment_is_a_fault(
     boxes: None,
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    for name in ("programs", "locks"):
-        shutil.rmtree(cache.CACHE / name)
+    monkeypatch.setattr(cache, "CACHE", tmp_path / "no-cache")
     write_source(tmp_path / "in/source", "print(1)\n", "python")
     document = {
         "schema_version": 6,

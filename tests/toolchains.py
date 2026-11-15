@@ -34,7 +34,7 @@ def document(platform: str, fixtures: list[Path] = FIXTURES) -> dict[str, Any]:
         "platform": platform,
         "languages": languages,
         "pieces": {
-            piece["sha256"]: "pieces/" + piece["sha256"]
+            piece["sha256"]: "file:///work/pieces/" + piece["sha256"]
             for entry in languages.values()
             for piece in pieces(entry)
         },

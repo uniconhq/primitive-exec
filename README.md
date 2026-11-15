@@ -6,9 +6,10 @@ and organiser code and runs it under limits, each run in an
 forms: `one` runs one program, `programs` runs up to 8 programs linked by
 pipes, and `build` only compiles.
 
-Grading workflows use it as a step. Woodpecker runs that step on a grading
-machine. The image builds on the runner's `primitive-base`, and exec speaks
-the runner's primitive contract. Toolchains are not in the image: each one
+Grading workflows use it as a step. Forgejo runs that step on a grading
+machine, after the runner's step helper lays out the step folder; the
+command takes that folder as its one argument. exec speaks the runner's
+primitive contract. Toolchains are not in the image: each one
 is assembled from the task's locked environment and kept in the machine's
 cache.
 
@@ -36,9 +37,8 @@ uv run pytest -m "not image"
 uv run pytest -m image
 ```
 
-The image tests build the image from this checkout, on a `primitive-base`
-built from `../runner`. Set `PRIMITIVE_IMAGE` to test a built image, or
-`BASE_IMAGE` to pick the base. They download toolchain pieces the first
+The image tests build the image from this checkout. Set `PRIMITIVE_IMAGE`
+to test a built image. They download toolchain pieces the first
 time, into `UNICON_EXEC_TEST_PIECES` or a temp folder. Without Docker they
 are skipped.
 
@@ -49,8 +49,7 @@ are skipped. An image test runs them inside the test container
 To build the image by hand:
 
 ```
-docker build -t primitive-base:test -f ../runner/images/primitive-base/Dockerfile ../runner
-docker build -t primitive-exec:test --build-arg BASE_IMAGE=primitive-base:test .
+docker build -t primitive-exec:test .
 ```
 
 ## Releasing
@@ -75,8 +74,7 @@ Then pin the new digest in the deploy repo's `images.json`.
 - The tag's major is the forge version. A change to the ports needs a new
   major.
 - To move to a new runner release, change both `uses:` lines and
-  `runner-ref` in the workflows, and `BASE_IMAGE` in the `Dockerfile`,
-  together.
+  `runner-ref` in the workflows together.
 - `primitive.yaml` has no `image` line. Bootstrap writes it from the
   release.
 - exec refuses to start under root Docker, and needs `UNICON_BOX_USERS`

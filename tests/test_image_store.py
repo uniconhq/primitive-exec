@@ -21,7 +21,6 @@ from support import (
     ROOT,
     RunImage,
     a_wheel,
-    base_build_args,
     batch_inputs,
 )
 from toolchains import FIXTURE, document, downloaded
@@ -31,6 +30,10 @@ pytestmark = pytest.mark.image
 REFERENCE = "v3.0.0"
 """The release whose assembly a folder is compared with: the last to
 unpack wheels itself, with no store."""
+PYTHON_IMAGE = (
+    "python:3.14-slim"
+    "@sha256:cad9a2c871761c413caa6fdd6441c783451e740a48aaeba60ae62a8b53525ef6"
+)
 UV_FILES = {"INSTALLER", "REQUESTED", "direct_url.json", "uv_cache.json", "RECORD"}
 """What uv writes into each `dist-info` folder itself, which exec 3 left
 as the wheel had it or did not write."""
@@ -159,7 +162,10 @@ def reference_image(tmp_path_factory: pytest.TempPathFactory) -> str:
     ).stdout
     subprocess.run(["tar", "-x", "-C", str(source)], input=archive, check=True)
     tag = f"primitive-exec:reference-{REFERENCE}"
-    command = ["docker", "build", "--quiet", *base_build_args(), "--tag", tag]
+    # The tag built on the runner's primitive-base, published for x86_64
+    # only; this compares assemblies, which need only its Python.
+    base = f"BASE_IMAGE={PYTHON_IMAGE}"
+    command = ["docker", "build", "--quiet", "--build-arg", base, "--tag", tag]
     subprocess.run([*command, str(source)], check=True, capture_output=True)
     return tag
 
@@ -206,10 +212,15 @@ def test_each_folder_matches_exec_3s_file_for_file_but_for_uvs_additions(
     `bin/`, each `dist-info`'s files uv writes, and the conda records; and
     the Maven jars in `lib/java/`, which exec 3 had no lock to place. The
     launchers name `/env`'s Python. exec 3.0.0 is given its own lock
-    version, 2, of the same conda packages and wheels."""
+    version, 2, of the same conda packages and wheels, each piece by its
+    path, as exec 3 reads it."""
     languages = store_cache.lock["languages"]
     reference_lock = store_cache.lock | {
         "version": 2,
+        "pieces": {
+            digest: link.removeprefix("file:///work/")
+            for digest, link in store_cache.lock["pieces"].items()
+        },
         "languages": {
             name: {key: value for key, value in entry.items() if key != "maven"}
             for name, entry in languages.items()
@@ -298,9 +309,9 @@ def test_a_second_lock_sharing_python_adds_only_its_own_files(
     lock = store_cache.lock | {
         "languages": {"python": second},
         "pieces": {
-            piece["sha256"]: "pieces/" + piece["sha256"] for piece in second["pypi"]
-        }
-        | {piece["sha256"]: "pieces/" + piece["sha256"] for piece in second["conda"]},
+            piece["sha256"]: "file:///work/pieces/" + piece["sha256"]
+            for piece in second["pypi"] + second["conda"]
+        },
     }
     before = store_cache.manifest()
     store_cache.assemble(lock, archives)
@@ -385,14 +396,13 @@ def test_a_store_on_another_mount_fails_the_assembly_rather_than_copy(
     assert "was copied rather than linked from the machine's store" in answer["error"]
 
 
-def test_a_lock_whose_entries_the_wrapper_freed_assembles_whole_again(
+def test_a_lock_whose_entries_eviction_freed_assembles_whole_again(
     image: str, tmp_path_factory: pytest.TempPathFactory
 ) -> None:
-    """The step wrapper of the image's base evicts a folder and frees the
-    store entries it listed, uv's pointers to them with them and the
-    tools' other bookkeeping, rattler's locks among it, left. The lock
-    then assembles offline again, file for file as before, from entries
-    unpacked anew."""
+    """Eviction removes a folder and frees the store entries it listed,
+    uv's pointers to them with them and the tools' other bookkeeping,
+    rattler's locks among it, left. The lock then assembles offline again,
+    file for file as before, from entries unpacked anew."""
     cache = Cache(image, tmp_path_factory.mktemp("evicted"))
     try:
         python = cache.lock["languages"]["python"]

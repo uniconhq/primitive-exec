@@ -11,8 +11,7 @@
  * add_key, request_key and keyctl, since the keyrings are per user, not
  * per box, and a key one box adds is listed in /proc/keys for the next box
  * of its user; and inotify_init, inotify_init1 and fanotify_init, since a
- * watch on a file boxes share, a cached file, sees another grading open
- * it. isolate's own filter refuses keyctl, flock and F_NOTIFY, and its
+ * watch on a file boxes share sees another grading open it. isolate's own filter refuses keyctl, flock and F_NOTIFY, and its
  * configuration can only turn its rules off, never add one.
  *
  * The filter allows every other call. It covers the native calls and, on

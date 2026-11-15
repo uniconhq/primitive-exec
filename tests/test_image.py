@@ -19,6 +19,7 @@ import yaml
 
 from support import (
     BOX_USERS,
+    CACHE_CAP_BYTES,
     ISOLATE_LIMITS,
     NAME,
     PROGRAM,
@@ -463,17 +464,17 @@ def test_named_files_the_container_cannot_hold_are_an_error_of_the_step(
 ) -> None:
     """A run's named files are copied into its box's tmpfs, charged to the
     step beside the box's own memory: 96 MB of them with a 960 MB limit do
-    not fit a step of 1136 MB, and exec says so before any run, where the
+    not fit a step of 1216 MB, and exec says so before any run, where the
     step's limit would kill it with no outputs at all. Without the files,
     the same step runs the batch."""
     binary = PROGRAM
-    limits = container_limits(1.0, 960, 1) | {"memory_mb": 1136}
+    limits = container_limits(1.0, 960, 1) | {"memory_mb": 1216}
     items = [("main-1", "double\n21\n")]
     files = {"main-1": {"data": b"x" * (96 * 1024 * 1024)}}
     batch_inputs(tmp_path / "large", binary, items, memory_limit=960, files=files)
     refused = run_image(tmp_path / "large", limits)
     assert refused["error"].startswith("the run main-1 needs 1057 MB")
-    assert "step's 1136 MB leaves 1024 MB" in refused["error"]
+    assert "step's 1216 MB leaves 1024 MB" in refused["error"]
     batch_inputs(tmp_path / "small", binary, items, memory_limit=960)
     ran = by_run(run_image(tmp_path / "small", limits))
     assert outcomes(ran) == {"main-1": "accepted"}
@@ -483,7 +484,7 @@ def test_a_run_reaches_no_network_no_io_uring_and_no_keyring(
     tmp_path: Path, run_image: RunImage
 ) -> None:
     """A box has a network namespace of its own, so a connection out fails
-    though the step container has Docker's network, as a Woodpecker step
+    though the step container has Docker's network, as a job's step
     does; a Unix socket, which Java and Python use, works. isolate's filter
     refuses io_uring and `keyctl`, and the box launcher's `add_key`,
     `request_key` and `keyctl`, with ENOSYS, so a run leaves no key for a
@@ -513,7 +514,7 @@ def test_a_run_reaches_no_network_no_io_uring_and_no_keyring(
 def test_a_fork_bomb_stops_at_the_process_limit_without_a_pids_limit(
     tmp_path: Path, run_image: RunImage
 ) -> None:
-    """Under a container pids limit far above `pids`, as a Woodpecker step
+    """Under a container pids limit far above `pids`, as a job's step
     has, a run still stops at 128 processes of its box user, and the next
     run starts, its leftovers gone with its box."""
     binary = PROGRAM
@@ -1069,6 +1070,7 @@ def test_the_in_process_tests_pass_in_the_test_container(
     subprocess.run([*build, str(ROOT)], check=True, capture_output=True)
     command = ["docker", "run", "--rm", "--privileged", *ISOLATE_LIMITS]
     command += [f"--env=UNICON_BOX_USERS={BOX_USERS}"]
+    command += [f"--env=UNICON_CACHE_CAP_BYTES={CACHE_CAP_BYTES}"]
     command += [f"--env=UNICON_STEP_MEMORY_MB={STEP_MEMORY_MB}"]
     command += [
         "--volume",
@@ -1131,12 +1133,12 @@ print('42')
         }
     )
     archives = downloaded(platform)
-    pieces = {digest: "cache/pieces/wheel"}
+    pieces = {digest: "file:///work/cache/pieces/wheel"}
     for record in entry["conda"] + entry["pypi"][:-1]:
         sha = record["sha256"]
         target = work / "cache/pieces" / sha
         shutil.copyfile(archives / sha, target)
-        pieces[sha] = str(target.relative_to(work))
+        pieces[sha] = f"file:///work/{target.relative_to(work)}"
     (work / "in/environment.json").write_text(
         json.dumps(
             {
@@ -1234,7 +1236,9 @@ def test_a_step_whose_disk_fills_ends_with_its_error_and_room_for_it(
     work = tmp_path / "work"
     batch_inputs(work, "print(42)\n", [("full", "")])
     start = (
-        "/usr/local/bin/exec" if rootless else "python3 /userns.py /usr/local/bin/exec"
+        "/usr/local/bin/exec /work"
+        if rootless
+        else "python3 /userns.py /usr/local/bin/exec /work"
     )
     script = (
         "cp -a /in/. /work/ && mkdir -p /work/out/1 && "

@@ -6,13 +6,10 @@ import hashlib
 import inspect
 import json
 import math
-import os
-import subprocess
 import textwrap
 import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -24,14 +21,15 @@ ROOT = Path(__file__).resolve().parent.parent
 NAME = "primitive-exec"
 SCHEMA_VERSION = 6
 SIBLING_SCHEMA = ROOT.parent / "runner" / "schemas" / "primitive.schema.json"
-SIBLING_RUNNER = ROOT.parent / "runner"
-SIBLING_DIFF = ROOT.parent / "deploy" / "workflows" / "classic" / "v5" / "diff"
+SIBLING_DIFF = ROOT.parent / "deploy/devseed/workflows/judgekit/classic/v1/diff"
 USERNS = Path(__file__).resolve().parent / "userns.py"
 BOX_USERS = "60000-60009"
 """The box users the tests give exec: one step's range."""
-STEP_MEMORY_MB = "1136"
+CACHE_CAP_BYTES = str(10 * 1024**3)
+"""The cache cap the tests give exec, as a runner does."""
+STEP_MEMORY_MB = "1216"
 """The memory the in-process tests give exec's step: the compile box's
-1024 MB and the 112 MB the step needs beside it, which holds a run of
+1024 MB and the 64 MB the step needs beside it, which holds a run of
 512 MB, the most a test gives one, with its copies too."""
 ISOLATE_LIMITS = ["--ulimit=nofile=1024:1048576", "--ulimit=stack=8388608:-1"]
 """Hard limits that let exec raise its soft limits for isolate's cleanup;
@@ -151,7 +149,7 @@ def step_flags(limits: dict[str, int]) -> list[str]:
     can make its boxes, with the declared memory, pids and CPU-time limits,
     one CPU, a `/tmp` mounted `noexec`, `nosuid` and `nodev`, as Docker
     mounts the harness's, the tests' box users, that memory as the step's,
-    and the network Docker gives it, as a Woodpecker step has one. Under
+    and the network Docker gives it, as a job's step has one. Under
     root Docker, as on Docker Desktop and a CI machine, exec refuses to
     start, so the tests start it through `USERNS`. The CPU time has
     `once_time_ms` added, as the time has, for the work done once in exec's
@@ -170,6 +168,7 @@ def step_flags(limits: dict[str, int]) -> list[str]:
         "--cpus=1",
         "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m",
         f"--env=UNICON_BOX_USERS={BOX_USERS}",
+        f"--env=UNICON_CACHE_CAP_BYTES={CACHE_CAP_BYTES}",
         f"--env=UNICON_STEP_MEMORY_MB={limits['memory_mb']}",
     ]
 
@@ -603,24 +602,6 @@ elif case == "filter":
         status = dict(line.split(":", 1) for line in stream)
     for name in ("NoNewPrivs", "Seccomp", "Seccomp_filters", "CapPrm", "CapEff"):
         print(name, status[name].strip())
-elif case == "cached":
-    name = sys.stdin.readline().strip()
-    print(os.readlink(name), open(name).read().strip())
-    for change in (
-        lambda: open(name, "w"),
-        lambda: os.chmod(name, 0o666),
-        lambda: open("/cache/new", "w"),
-    ):
-        try:
-            change()
-            print("changed")
-        except OSError as error:
-            print("refused", error.errno)
-    for line in open("/proc/self/mountinfo"):
-        fields = line.split()
-        if fields[4] == "/cache":
-            print("mount", fields[3], fields[5])
-    print("listing", *sorted(os.listdir("/cache")))
 elif case == "spoil":
     os.chmod("answer", 0o644)
     with open("answer", "w") as stream:
@@ -814,26 +795,8 @@ elif case == "read-mark":
 """
 
 
-@cache
-def base_build_args() -> tuple[str, ...]:
-    """The `docker build` arguments naming the base image this repo's image
-    builds on: `BASE_IMAGE`, or primitive-base built from a runner checkout
-    beside this one, or none, which leaves the Dockerfile's own, the runner
-    release's."""
-    named = os.environ.get("BASE_IMAGE")
-    if not named:
-        dockerfile = SIBLING_RUNNER / "images" / "primitive-base" / "Dockerfile"
-        if not dockerfile.is_file():
-            return ()
-        named = "primitive-base:test"
-        command = ["docker", "build", "--quiet", "--tag", named]
-        command += ["--file", str(dockerfile), str(SIBLING_RUNNER)]
-        subprocess.run(command, check=True, capture_output=True)
-    return ("--build-arg", f"BASE_IMAGE={named}")
-
-
 SIBLING_VERDICT = (
-    ROOT.parent / "deploy" / "workflows" / "interactive" / "v3" / "verdict"
+    ROOT.parent / "deploy/devseed/workflows/judgekit/interactive/v1/verdict"
 )
 
 GUESSES = {"reports": {"guesses": {"better": "lower", "at_least": 1}}}
@@ -1385,8 +1348,6 @@ elif case == "filter":
     for name in ("NoNewPrivs", "Seccomp", "Seccomp_filters", "CapPrm", "CapEff"):
         found[name] = status[name].strip()
     note(json.dumps(found))
-elif case == "list":
-    note(json.dumps(sorted(os.listdir(words[0]))))
 '''
 """The general test program, the case it plays its first argument and the
 rest its words: `say` prints a word; `add` reads a line and prints it with
@@ -1415,4 +1376,4 @@ to connect out; `keyring` tries to add, find and use a key of its box
 user's keyrings; `notify` tries to make an inotify and a fanotify
 instance; `filter` tries to clear `no_new_privs` and to load a filter
 allowing every call, then to add a key and make an inotify instance, and
-notes its standing; `list` lists the folder given."""
+notes its standing."""

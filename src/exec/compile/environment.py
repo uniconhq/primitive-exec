@@ -13,6 +13,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import urllib.request
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -35,6 +36,8 @@ from exec.shared import PrimitiveError
 
 DIGEST = re.compile(r"^[0-9a-f]{64}$")
 RETRY_SECONDS = 0.1
+FETCH_SECONDS = 60
+"""How long a piece's fetch waits on each read."""
 """How long a step that found the folder not ready, and another step
 holding its lock, waits before it looks again."""
 PREFIX = "/env"
@@ -89,7 +92,7 @@ class Environment:
 class Lock:
     """One language's part of the step's environment lock, its shape
     checked: what the folder is named by, the platform its conda packages
-    are for, each piece's file by its SHA-256, and the packages."""
+    are for, each piece's link by its SHA-256, and the packages."""
 
     fingerprint: str
     platform: str
@@ -266,21 +269,26 @@ def construct(root: Path, lock: Lock, folder: Path, tools: str) -> None:
     machine's store, `/cache/store`, where each package is unpacked once:
     conda packages by rattler into its cache, `store/conda`, wheels by uv
     into its own, `store/uv`, from each wheel's copy in `store/wheels`, and
-    Maven jars and npm packages by exec into `store/files`.
+    Maven jars and npm packages by exec into `store/files`. Each piece
+    the store lacks is fetched from its link into a folder in the step's
+    `root`, removed after.
     The folder's `ready.json` lists the store entries it links. The
-    store's lock is held shared throughout, since the wrapper frees an
+    store's lock is held shared throughout, since eviction frees an
     entry no folder lists, and an entry unpacked here is listed nowhere
     until the folder is whole."""
     if not lock.conda:
         raise PrimitiveError("the environment has no locked toolchain")
     try:
-        with cache.store_locked():
+        with (
+            cache.store_locked(),
+            tempfile.TemporaryDirectory(prefix="pieces-", dir=root) as fetched,
+        ):
             temporary = Path(
                 tempfile.mkdtemp(prefix=f"{folder.name}.", dir=folder.parent)
             )
             try:
-                build(root, lock, temporary)
-                placed = place_files(root, lock, temporary)
+                build(Path(fetched), lock, temporary)
+                placed = place_files(Path(fetched), lock, temporary)
                 entries = sorted({*checked(temporary, lock), *placed})
                 seal(temporary)
                 (temporary / "ready.json").write_text(
@@ -289,7 +297,7 @@ def construct(root: Path, lock: Lock, folder: Path, tools: str) -> None:
                 # A folder under the name that is not ready, which no exec
                 # leaves, is moved aside whole before it is removed, so its
                 # name never holds a folder half gone; a leftover, under the
-                # name of a folder being made, is the wrapper's to sweep.
+                # name of a folder being made, is swept later.
                 stale = None
                 if folder.exists():
                     stale = Path(
@@ -298,29 +306,31 @@ def construct(root: Path, lock: Lock, folder: Path, tools: str) -> None:
                     folder.replace(stale)
                 temporary.rename(folder)
                 if stale is not None:
-                    remove(stale)
+                    cache.discard(stale)
             finally:
                 if temporary.exists():
-                    remove(temporary)
+                    cache.discard(temporary)
     except OSError as error:
         raise PrimitiveError(
             f"the environment could not be assembled: {error.strerror or error}"
         ) from error
 
 
-def build(root: Path, lock: Lock, folder: Path) -> None:
+def build(fetched: Path, lock: Lock, folder: Path) -> None:
     """Install the lock's conda packages, then its wheels, into `folder`:
     through `ENV`, a link to it for the build, or, where that cannot be
     made, at its own path with `/env` written in its place, the launchers
     uv writes pointed at `/env` after."""
     with through_env(folder) as prefix:
-        asyncio.run(install_conda(root, lock.pieces, lock.conda, prefix, lock.platform))
+        asyncio.run(
+            install_conda(fetched, lock.pieces, lock.conda, prefix, lock.platform)
+        )
         if lock.pypi:
             if len(list((folder / "lib").glob("python*/site-packages"))) != 1:
                 raise PrimitiveError(
                     "the locked Python has no unique site-packages folder"
                 )
-            install_wheels(prefix, stored_wheels(root, lock))
+            install_wheels(prefix, stored_wheels(fetched, lock))
     if prefix != ENV:
         point_launchers(folder)
 
@@ -342,7 +352,7 @@ def through_env(folder: Path) -> Iterator[Path]:
             ENV.unlink()
 
 
-def stored_wheels(root: Path, lock: Lock) -> list[Path]:
+def stored_wheels(fetched: Path, lock: Lock) -> list[Path]:
     """Each locked wheel at its path in the store,
     `wheels/<sha256>/<file name>`, as uv is always handed it. uv keys a
     wheel it has unpacked by its file's path and inode change time, so a
@@ -362,7 +372,7 @@ def stored_wheels(root: Path, lock: Lock) -> list[Path]:
             raise PrimitiveError("the environment is missing a wheel piece")
         stored = cache.CACHE / "store" / "wheels" / digest / name
         if not holds(stored, wheel["size"], digest):
-            piece = root / lock.pieces[digest]
+            piece = fetch(lock.pieces[digest], fetched / digest)
             if not holds(piece, wheel["size"], digest):
                 raise PrimitiveError(
                     "an environment piece does not match its SHA-256 and size"
@@ -370,6 +380,22 @@ def stored_wheels(root: Path, lock: Lock) -> list[Path]:
             store_wheel(piece, stored, wheel["size"], digest)
         wheels.append(stored)
     return wheels
+
+
+def fetch(link: str, path: Path) -> Path:
+    """The piece at `link`, in the platform's public package store, written
+    to `path`."""
+    try:
+        with (
+            urllib.request.urlopen(link, timeout=FETCH_SECONDS) as answer,
+            path.open("wb") as copy,
+        ):
+            shutil.copyfileobj(answer, copy)
+    except OSError as error:
+        raise PrimitiveError(
+            f"the environment piece {path.name} could not be fetched: {error}"
+        ) from error
+    return path
 
 
 def holds(path: Path, size: int, digest: str) -> bool:
@@ -559,14 +585,6 @@ def seal(folder: Path) -> None:
             path.chmod(0o555)
 
 
-def remove(folder: Path) -> None:
-    """Remove a folder exec made, whose folders it made read-only."""
-    for parent, _, _ in folder.walk():
-        with contextlib.suppress(OSError):
-            parent.chmod(0o700)
-    shutil.rmtree(folder, ignore_errors=True)
-
-
 def marker(fingerprint: str, tools: str) -> dict[str, str]:
     """What a whole folder's `ready.json` holds besides the store entries it
     lists: the fingerprint it was assembled for, its prefix, and the
@@ -586,14 +604,14 @@ def ready(folder: Path, fingerprint: str, tools: str) -> bool:
 
 
 async def install_conda(
-    root: Path,
+    fetched: Path,
     pieces: dict[str, str],
     records: list[dict[str, Any]],
     target: Path,
     platform: str,
 ) -> None:
     try:
-        await install_records(root, pieces, records, target, platform)
+        await install_records(fetched, pieces, records, target, platform)
     except (OSError, ValueError, TypeError, *RATTLER_ERRORS) as error:
         raise PrimitiveError(
             "the locked conda environment could not be installed"
@@ -601,7 +619,7 @@ async def install_conda(
 
 
 async def install_records(
-    root: Path,
+    fetched: Path,
     pieces: dict[str, str],
     records: list[dict[str, Any]],
     target: Path,
@@ -623,7 +641,7 @@ async def install_records(
                 or "\\" in filename
             ):
                 raise PrimitiveError("the environment is missing a safe conda piece")
-            piece = root / pieces[digest]
+            piece = fetch(pieces[digest], fetched / digest)
             if (
                 not piece.is_file()
                 or piece.stat().st_size != record["size"]
@@ -670,7 +688,7 @@ def tool(folder: Path, name: str) -> str:
     return "/env/" + str(found.relative_to(folder))
 
 
-def place_files(root: Path, lock: Lock, folder: Path) -> list[str]:
+def place_files(fetched: Path, lock: Lock, folder: Path) -> list[str]:
     """Place the lock's Maven jars in `folder`'s `JAVA_FOLDER`, by their
     file names, and its npm packages at their places in the lock under
     `NPM_FOLDER`, each a hard link of its store entry's files, unpacked
@@ -684,7 +702,7 @@ def place_files(root: Path, lock: Lock, folder: Path) -> list[str]:
             raise PrimitiveError(
                 f"the locked jar name {name!r} is not a plain jar name"
             )
-        entry = stored_file(root, lock, jar, store_jar)
+        entry = stored_file(fetched, lock, jar, store_jar)
         target = folder / JAVA_FOLDER
         target.mkdir(parents=True, exist_ok=True)
         link_into(entry / STORED_JAR, target / name, name)
@@ -695,7 +713,7 @@ def place_files(root: Path, lock: Lock, folder: Path) -> list[str]:
             raise PrimitiveError(
                 f"the locked npm package's place {place!r} is not safe"
             )
-        entry = stored_file(root, lock, package, store_npm)
+        entry = stored_file(fetched, lock, package, store_npm)
         target = folder / NPM_FOLDER / place
         for directory, _, names in entry.walk():
             within = target / directory.relative_to(entry)
@@ -718,14 +736,14 @@ def link_into(stored: Path, target: Path, package: str) -> None:
 
 
 def stored_file(
-    root: Path,
+    fetched: Path,
     lock: Lock,
     piece: dict[str, Any],
     unpack: Callable[[Path, Path], None],
 ) -> Path:
     """The store entry of a Maven or npm `piece`, `store/files/<sha256>/`,
     unpacked by `unpack` from its verified piece into a folder of its own
-    under a hidden name, `.<sha256>.<random>`, which the wrapper sweeps
+    under a hidden name, `.<sha256>.<random>`, which the sweep removes
     once it is an hour old under the store's lock held exclusive, then
     renamed into place, so an entry is always whole; one another step
     renamed first is kept. Its folders and files are read-only, as every
@@ -736,7 +754,7 @@ def stored_file(
     entry: Path = cache.CACHE / "store" / "files" / digest
     if entry.is_dir() and not entry.is_symlink():
         return entry
-    source = root / lock.pieces[digest]
+    source = fetch(lock.pieces[digest], fetched / digest)
     if not holds(source, piece["size"], digest):
         raise PrimitiveError("an environment piece does not match its SHA-256 and size")
     entry.parent.mkdir(parents=True, exist_ok=True)
@@ -755,7 +773,7 @@ def stored_file(
                 raise error from None
     finally:
         if temporary.exists():
-            remove(temporary)
+            cache.discard(temporary)
     return entry
 
 

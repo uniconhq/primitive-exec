@@ -92,8 +92,7 @@ class Entry:
     its standard input, if any. `manifest` is the reports the program
     declares, when it is one that reports, `self_reported` says it runs the
     entrant's code, `stops_others` that its ending stops the run's other
-    programs, and `cached` is the item folder of the step's cache its cached
-    named files are in. `loads`, `stdin` and `self_reported` are the
+    programs. `loads`, `stdin` and `self_reported` are the
     one-program form's alone, and `stops_others` the several-programs
     form's.
     """
@@ -109,7 +108,6 @@ class Entry:
     manifest: dict[str, Declared] | None = None
     self_reported: bool = False
     stops_others: bool = False
-    cached: Path | None = None
 
     @property
     def wall_limit(self) -> float:
@@ -289,12 +287,10 @@ def read_program(
             f"the {what} names {clash[0]} in both files and loads; each name "
             "is one file in its working directory"
         )
-    given: list[Path] = []
     manifest = None
     if "manifest" in inputs:
-        given.append(input_file(root, inputs, "manifest", what))
         manifest = read_manifest(
-            given[-1],
+            input_file(root, inputs, "manifest", what),
             f"the input named manifest of {what}",
             PROGRAMS_OWN_NAMES if several else OWN_NAMES,
         )
@@ -308,7 +304,6 @@ def read_program(
     stdin = None
     if not several and "stdin" in inputs:
         stdin = input_file(root, inputs, "stdin", what)
-        given.append(stdin)
     entry = Entry(
         name=name,
         source=source,
@@ -321,11 +316,6 @@ def read_program(
         manifest=manifest,
         self_reported=self_reported,
         stops_others=stops_others,
-        cached=cached_folder(
-            root,
-            [*given, *files.values(), *loads.values()],
-            f"the {what}",
-        ),
     )
     # isolate reads a limit of 0 as none, and takes the time in whole
     # milliseconds and the memory in whole kilobytes.
@@ -443,45 +433,16 @@ def input_file(root: Path, inputs: dict[str, object], name: str, what: str) -> P
 
 
 def in_file(root: Path, value: object, what: str) -> Path:
-    """Resolve one file value to a path: `{"file": "in/..."}` to one under
-    `in/`, or `{"file": "cache/<item>/<name>"}`, a cached file, to one
-    straight in an item folder of the step's cache, which the step's
-    `cache` links to, wherever that is."""
+    """Resolve one file value, `{"file": "in/..."}`, to a path under `in/`."""
     if not isinstance(value, dict) or not isinstance(value.get("file"), str):
         raise PrimitiveError(f"{what} is not a file")
     named = str(value["file"])
     path = (root / named).resolve()
-    if named.startswith("cache/"):
-        if path.parent.parent != (root / "cache").resolve():
-            raise PrimitiveError(f"{what} is not a cached file of an item")
-    elif not path.is_relative_to((root / "in").resolve()):
+    if not path.is_relative_to((root / "in").resolve()):
         raise PrimitiveError(f"{what} is outside in/")
     if not path.is_file():
         raise PrimitiveError(f"{what} is not in the working directory")
     return path
-
-
-def cached_folder(root: Path, files: list[Path], what: str) -> Path | None:
-    """The item folder of the step's cache that the cached ones of `files`,
-    every file `what` is given, are in, if any are: one folder, holding
-    those files and nothing else, since it is bound whole into the box
-    (`cache_binding`), where a file of another run's or program's would be
-    there to read."""
-    cache = (root / "cache").resolve()
-    folders = {path.parent for path in files if path.parent.parent == cache}
-    if len(folders) > 1:
-        raise PrimitiveError(f"{what} names cached files of more than one item")
-    if not folders:
-        return None
-    folder = folders.pop()
-    own = {path.name for path in files if path.parent == folder}
-    others = sorted({path.name for path in folder.iterdir()} - own)
-    if others:
-        raise PrimitiveError(
-            f"{what} has an item folder in the cache that also holds {others[0]!r}, "
-            "a file not its own"
-        )
-    return folder
 
 
 def named_files(

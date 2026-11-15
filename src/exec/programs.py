@@ -25,7 +25,6 @@ from exec.box import (
     Run,
     box_size_kb,
     box_users,
-    cache_binding,
     check_isolate,
     check_memory,
     exit_code,
@@ -241,7 +240,7 @@ def run_item(
     out.mkdir(parents=True, exist_ok=True)
     with fresh_box(BOX, box_size_kb(entry, own.box_kb(), recipe(own.language))) as box:
         prepare(item, entry, own, box)
-        place_files(box / "run", entry.files | entry.loads, entry.cached)
+        place_files(box / "run", entry.files | entry.loads)
         for name in BOX_FOLDERS:
             (box / name).mkdir()
             (box / name).chmod(0o1777)
@@ -304,20 +303,14 @@ def execute(
     """Run the program of run `run`, of the one-program form, in box `BOX`,
     already made and filled, by `isolate_command`, and return what it did.
 
-    The item folder of the step's cache its cached files are in, if any, is
-    bound read-only as `CACHE_MOUNT` (`cache_binding`). isolate's
-    `--special-files` is always given, as the programs form gives it: it keeps the
-    links to cached files in the working directory, where isolate would
-    remove them, and so too a link a run leaves in its report folder,
-    which is a report that does not hold, whether or not the run had a
-    cached file.
+    isolate's `--special-files` is always given, as the programs form gives
+    it: it keeps a link a run leaves in its report folder, where isolate
+    would remove it, which is a report that does not hold.
 
     Standard input is the `stdin` file, or `/dev/null`, opened by exec
     through a mount that is gone before the run (`open_stdin`) and handed
     to the box (`hand_over`), so only its path under `/work/in`, which may
-    say which test it is, is hidden from the run. A cached `stdin` file is
-    in the box all the same, under its random name, in the item folder
-    bound at `CACHE_MOUNT`.
+    say which test it is, is hidden from the run.
     Standard output is a pipe exec reads up to `OUTPUT_LIMIT` and one byte
     more, then closes, so output costs the box no memory and a run printing
     on past the limit dies of `SIGPIPE`; the output kept is cut to the
@@ -335,7 +328,6 @@ def execute(
     errors = scratch / "errors"
     meta.unlink(missing_ok=True)
     more = [
-        *cache_binding(entry.cached),
         *environment_binding(program),
         "--special-files",
     ]
@@ -500,7 +492,7 @@ def run_programs(
             )
             prepare(item, entry, own, box)
             programs.append(own)
-            place_files(box / "run", entry.files, entry.cached)
+            place_files(box / "run", entry.files)
             for name in named[entry.name]:
                 (box / "run" / name).symlink_to(f"{PIPES}/{name}")
             for name in BOX_FOLDERS:
@@ -636,10 +628,8 @@ def start(
 
     The isolate command line is exec's (`isolate_command`), for box
     `each.number`, with the program's folder of named pipes bound read-only
-    as `PIPES`, the item folder of the step's cache its cached named files
-    are in, if any, bound read-only as `CACHE_MOUNT` (`cache_binding`), and
-    isolate's `--special-files`, which keeps the links to both in the
-    working directory where isolate would remove them. The
+    as `PIPES`, and isolate's `--special-files`, which keeps the links to
+    it in the working directory where isolate would remove them. The
     folder is in the container's `/tmp`, which a step may mount `noexec`,
     as Docker mounts a tmpfs; in a user namespace that flag cannot be taken
     away, so the folder is bound `noexec` too, or isolate could not bind
@@ -663,7 +653,6 @@ def start(
         entry.manifest is not None,
         [
             bound,
-            *cache_binding(entry.cached),
             *environment_binding(program),
             "--special-files",
         ],

@@ -40,7 +40,6 @@ from support import (
     USERNS,
     Check,
     RunImage,
-    base_build_args,
     declaration,
     step_flags,
 )
@@ -60,7 +59,7 @@ def image() -> str:
     if named:
         return named
     tag = f"{NAME}:test"
-    command = ["docker", "build", "--quiet", *base_build_args(), "--tag", tag]
+    command = ["docker", "build", "--quiet", "--tag", tag]
     subprocess.run([*command, str(ROOT)], check=True)
     return tag
 
@@ -114,7 +113,7 @@ def run_image(image: str, rootless: bool, environment_cache: str) -> RunImage:
                 else:
                     command += ["--volume", f"{USERNS}:/userns.py:ro"]
                     command += ["--entrypoint=python3", image]
-                    command += ["/userns.py", "/usr/local/bin/exec"]
+                    command += ["/userns.py", "/usr/local/bin/exec", "/work"]
                 started = time.monotonic()
                 subprocess.run(
                     command, check=True, timeout=limits["time_ms"] / 1000 + 60
