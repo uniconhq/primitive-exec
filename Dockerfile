@@ -1,9 +1,11 @@
-# The exec primitive, ghcr.io/uniconhq/primitive-exec. One container per batch
-# of runs: its command takes the step folder, /work unless named, reads
-# inputs.json and the program and inputs under in/, and writes outputs.json
-# and each run's output under out/. Each run goes in an isolate box of its
-# own, so the container runs as root and privileged. It refuses root Docker
-# unless UNICON_DEV_ROOT_DOCKER=1, which only a dev stack sets.
+# The exec primitive, ghcr.io/uniconhq/primitive-exec, and the one image every
+# grading job runs in: the runner's job container, named by its label, run as
+# root. git and git-lfs for the checkouts, node for the standard actions, curl
+# for score.yml's fetch, and exec, whose command takes the step folder, lays
+# out the step from the job's environment, and writes outputs.json and each
+# run's output under out/. Each run goes in an isolate box of its own, so the
+# container runs as root and privileged. exec refuses root Docker unless
+# UNICON_DEV_ROOT_DOCKER=1, which only a dev stack sets.
 
 # Every stage is python:3.14-slim (Debian 13), pulled 2026-09-13, pinned by
 # one digest, so isolate links the libraries the final stage has. Change
@@ -47,7 +49,17 @@ LABEL org.opencontainers.image.title="primitive-exec" \
       org.opencontainers.image.source="https://github.com/uniconhq/primitive-exec" \
       org.opencontainers.image.licenses="MIT"
 
-# The installer is private to exec; every program toolchain comes from its lock.
+# Debian 13's nodejs is node 20, which the standard actions run on.
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends ca-certificates curl git git-lfs nodejs \
+    && rm -rf /var/lib/apt/lists/*
+
+# git writes a link in a checkout as a small plain file holding its text, so
+# no link reaches a step's files.
+RUN git config --system core.symlinks false
+
+# The installer and YAML reader are private to exec; every program toolchain
+# comes from its lock.
 COPY --from=installer /rattler/ /usr/local/lib/unicon-exec/
 
 # isolate links libcap2 and libseccomp2, which the slim image has; box-launch
@@ -60,11 +72,13 @@ COPY --from=isolate /out/ /
 COPY src/exec/ /usr/local/lib/unicon-exec/exec/
 RUN python3 -m compileall -q /usr/local/lib/unicon-exec
 COPY --chmod=0755 src/command.py /usr/local/bin/exec
+# exec reads its own declaration for what it declares of a source's build.
+COPY primitive.yaml /usr/local/lib/unicon-exec/primitive.yaml
 
 # The toolchain line, part of every compiled program's key and every
 # environment's folder name in the machine's cache: the installed packages
 # and their versions, the interpreter, and every file under
-# /usr/local/lib/unicon-exec, exec's own, rattler's and uv's, so two images
+# /usr/local/lib/unicon-exec, exec's own and its packages', so two images
 # that would compile or assemble differently never share a program or an
 # environment. The bytecode compileall wrote holds the time it was written,
 # and the line's own file is made as the line is written, so both are left
@@ -74,8 +88,3 @@ RUN { dpkg-query -W; python3 -VV; \
         ! -path /usr/local/lib/unicon-exec/toolchain -print0 \
         | LC_ALL=C sort -z | xargs -0 sha256sum; } \
     | sha256sum | cut -d' ' -f1 > /usr/local/lib/unicon-exec/toolchain
-
-# exec runs as root: it sets up the step's cgroup, mounts each box's tmpfs and
-# runs isolate, and each run is a box user of its own, never root.
-WORKDIR /work
-CMD ["/usr/local/bin/exec", "/work"]

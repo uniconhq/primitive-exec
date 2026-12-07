@@ -1,184 +1,189 @@
 title: Run programs
-description: Compiles one program, or several linked by pipes, once, runs them under limits, and records how each ended.
+description: Compiles one program, or several linked by pipes, once, runs them under limits, and records how each ended and what each left in its outbox.
 schema_version: 6
 command: [/usr/local/bin/exec]
-batch: true
-network: false
 cache: true
+source_builds: {time_ms: 60000, memory_mb: 256, c_memory_mb: 1216}
 forms:
   one:
-    description: Compiles a program once, runs it under limits and records its output, time and memory.
+    description: Compiles a program once, runs it under limits and records its outbox, time and memory.
     outputs_from: manifest
-    limits: {time_ms: 2000, cpu_ms: 2000, memory_mb: 1728, pids: 160, output_mb: 64, gpus: 0, once_time_ms: 40000}
+    limits: {time_ms: 7000, memory_mb: 64, pids: 160, output_mb: 64, gpus: 0, once_time_ms: 40000}
     limits_from:
-      time_ms: {input: time_limit, scale: 2000, add: 3000}
-      cpu_ms: {input: time_limit, scale: 2000, add: 3000}
-      memory_mb: {input: memory_limit, add: 256}
+      time_ms:
+        - {input: cpu_time_limit, scale: 2000, add: 3000}
+        - {input: wall_time_limit, scale: 1000, add: 3000}
+      memory_mb:
+        - {input: memory_limit, add: 256}
+        - input: language
+          add: 64
+          values: {c: 192, cpp: 704, java: 256, kotlin: 1600, python: 128, ipynb: 128, javascript: 128, typescript: 704, csharp: 128, rust: 256, r: 512, ruby: 128}
     inputs:
       environment:
         type: file
         runs: false
-        description: The locked environment for this platform, with a link to each of its pieces.
-      source:
+        description: The locked packages of the program's own set for this platform, with a link to each piece.
+      program:
         type: folder
+        many: true
         runs: true
-        description: The program's source files, with their layout.
+        description: The program's code, one file or folder or several, put in one folder, where two may not hold the same name.
       language:
         type: enum
         options: [c, cpp, java, kotlin, python, ipynb, javascript, typescript, csharp, rust, r, ruby]
-        description: The language the source is written in; ipynb is a Jupyter notebook.
+        description: The language the program is written in; ipynb is a Jupyter notebook.
       entry:
         type: text
         optional: true
-        description: The file the program starts from, when the folder holds more than one that could be.
-      stdin:
-        type: file
-        runs: false
-        optional: true
-        description: What the program reads on standard input; nothing when left out.
-      files:
+        description: The file the program starts from, when more than one could be.
+      data:
         type: named_files
         runs: false
         optional: true
-        description: Files placed read-only in the program's working directory, under their names.
-      loads:
-        type: named_files
-        runs: true
-        optional: true
-        description: Code the program loads, placed as files are, such as the module a test harness imports.
+        description: Files or folders the program reads, read-only, under /data by their names; its standard input is empty.
       manifest:
         type: file
         runs: false
         optional: true
-        description: The reports the program declares, its program.yaml as JSON, when it is one that reports, such as a checker.
-      self_reported:
-        type: boolean
-        optional: true
-        description: True when the program given a manifest runs the entrant's code, so a report that does not hold is the entrant's runtime error, not a fault.
-      args:
-        type: text
-        optional: true
-        description: Arguments added to the program's command line, split on spaces.
-      time_limit:
+        description: The values the program writes in its outbox, its program.yaml, such as a checker's verdict and score.
+      cpu_time_limit:
         type: number
-        description: Seconds of CPU time the program may use.
+        optional: true
+        default: 2
+        description: Seconds of CPU time the program may use, over all its threads; 2 when no time limit is given.
+      wall_time_limit:
+        type: number
+        optional: true
+        default_from: {input: cpu_time_limit, scale: 2, add: 1}
+        description: Seconds of real time the program may take; twice the CPU limit and one more when left out.
       memory_limit:
         type: number
         description: Megabytes of memory the program may use.
     outputs:
       output:
-        type: file
-        description: What the program printed on standard output.
+        type: folder
+        description: The program's outbox, what it left in /box/out, with what it printed on standard output as stdout.
       time_ms:
         type: number
         better: lower
         at_least: 0
         description: The CPU time the program used, in milliseconds.
+      wall_time_ms:
+        type: number
+        better: lower
+        at_least: 0
+        description: The real time the program took, in milliseconds.
       memory_kb:
         type: number
         better: lower
         at_least: 0
         description: The most memory the program used, in kilobytes.
-      label:
+      values_error:
         type: text
         optional: true
-        description: A finer name for the outcome, from a program given a manifest.
-      message:
-        type: text
-        optional: true
-        description: A message shown with the run, from a program given a manifest.
-      staff_message:
-        type: text
-        optional: true
-        description: A message only staff see, from a program given a manifest.
-      extras:
-        type: folder
-        optional: true
-        description: Every other file a program given a manifest reported, shown with the run and never a column.
+        description: Why the values a program given a manifest declares were not read, when it did not finish or one does not hold.
+      ended:
+        type: outcome
+        description: How the program ended.
+        outcomes: {finished: green, time_limit: amber, memory_limit: amber, output_limit: amber, crashed: red}
       log:
         type: text
         once: true
         description: What the compiler printed, up to 64 KB.
       outcome:
         type: outcome
-        description: How the program's run ended, or that its source did not compile.
+        description: Whether the program finished cleanly within its limits, did not (ended says how), or its source did not compile, so nothing ran.
         once: [compile_error]
-        outcomes:
-          accepted: the program finishes within its limits, and given a manifest reports a verdict of 0
-          wrong_answer: the program given a manifest reports a verdict of 1
-          time_limit: it runs out of time, or a program given a manifest reports a verdict of time_limit
-          memory_limit: it uses more memory than allowed, or a program given a manifest reports a verdict of memory_limit
-          output_limit: it prints more than allowed, or a program given a manifest reports a verdict of output_limit
-          runtime_error: it crashes or exits with an error, or a program given a manifest reports a verdict of runtime_error
-          compile_error: the source does not compile, so nothing runs
+        outcomes: {finished: green, unfinished: amber, compile_error: purple}
   programs:
     description: Compiles programs once, runs them side by side, linked by pipes, each under its own limits, and records how each one ended.
     outputs_from: programs
-    limits: {time_ms: 4000, cpu_ms: 4000, memory_mb: 1728, pids: 1056, output_mb: 64, gpus: 0, once_time_ms: 40000}
+    limits: {time_ms: 14000, memory_mb: 64, pids: 1056, output_mb: 64, gpus: 0, once_time_ms: 40000}
     limits_from:
-      time_ms: {max: programs.time_limit, scale: 4000, add: 6000}
-      cpu_ms: {max: programs.time_limit, scale: 4000, add: 6000}
-      memory_mb: {sum: programs.memory_limit, add: 1024}
+      time_ms:
+        - {max: programs.cpu_time_limit, scale: 4000, add: 6000}
+        - {max: programs.wall_time_limit, scale: 2000, add: 6000}
+      memory_mb:
+        - {sum: programs.memory_limit, add: 1024}
+        - max: programs.language
+          add: 64
+          values: {c: 192, cpp: 704, java: 256, kotlin: 1600, python: 128, ipynb: 128, javascript: 128, typescript: 704, csharp: 128, rust: 256, r: 512, ruby: 128}
     inputs:
-      environment:
-        type: file
-        runs: false
-        description: The locked environment for this platform, with a link to each of its pieces.
       programs:
         type: programs
         description: The programs to run side by side, one to eight, by the names the step gives them.
         inputs:
-          source:
+          environment:
+            type: file
+            runs: false
+            description: The locked packages of the program's own set for this platform, with a link to each piece.
+          program:
             type: folder
+            many: true
             runs: true
-            description: The program's source files, with their layout.
+            description: The program's code, one file or folder or several, put in one folder, where two may not hold the same name.
           language:
             type: enum
             options: [c, cpp, java, kotlin, python, ipynb, javascript, typescript, csharp, rust, r, ruby]
-            description: The language the source is written in; ipynb is a Jupyter notebook.
+            description: The language the program is written in; ipynb is a Jupyter notebook.
           entry:
             type: text
             optional: true
-            description: The file the program starts from, when the folder holds more than one that could be.
-          files:
+            description: The file the program starts from, when more than one could be.
+          data:
             type: named_files
             runs: false
             optional: true
-            description: Files placed read-only in this program's working directory alone, under their names, such as the hidden input.
-          args:
-            type: text
-            optional: true
-            description: Arguments added to the program's command line, split on spaces.
-          time_limit:
-            type: number
-            description: Seconds of CPU time the program may use.
-          memory_limit:
-            type: number
-            description: Megabytes of memory the program may use.
+            description: Files or folders the program reads, read-only, under /data by their names; its standard input is empty.
           manifest:
             type: file
             runs: false
             optional: true
-            description: The reports the program declares, its program.yaml as JSON, for a program that reports as a checker does.
+            description: The values the program writes in its outbox, its program.yaml, such as a checker's verdict and score.
+          cpu_time_limit:
+            type: number
+            optional: true
+            default: 2
+            description: Seconds of CPU time the program may use, over all its threads; 2 when no time limit is given.
+          wall_time_limit:
+            type: number
+            optional: true
+            default_from: {input: cpu_time_limit, scale: 2, add: 1}
+            description: Seconds of real time the program may take; twice the CPU limit and one more when left out.
+          memory_limit:
+            type: number
+            description: Megabytes of memory the program may use.
           stops_others:
             type: boolean
             optional: true
             description: True to stop every other program when this one ends.
         outputs:
+          output:
+            type: folder
+            description: The program's outbox, what it left in /box/out, with what it printed on standard output as stdout.
           time_ms:
             type: number
             better: lower
             at_least: 0
             description: The CPU time the program used, in milliseconds.
+          wall_time_ms:
+            type: number
+            better: lower
+            at_least: 0
+            description: The real time the program took, in milliseconds.
           memory_kb:
             type: number
             better: lower
             at_least: 0
             description: The most memory the program used, in kilobytes.
           ended:
-            type: enum
-            options: [finished, time_limit, memory_limit, output_limit, runtime_error]
+            type: outcome
             description: How the program ended, finished for a clean exit.
+            outcomes: {finished: green, time_limit: amber, memory_limit: amber, output_limit: amber, crashed: red}
+          values_error:
+            type: text
+            optional: true
+            description: Why the values the program's manifest declares were not read, when it did not finish or one does not hold.
           signal:
             type: text
             optional: true
@@ -198,38 +203,43 @@ forms:
       links:
         type: links
         optional: true
-        description: The pipes between the programs, each "<from> -> <to>"; a program's first each way is its standard output or input.
+        description: The pipes between the programs, each "<from> -> <to>", the writer's file /pipes/to_<to> and the reader's /pipes/from_<from>.
     outputs:
       facts:
         type: file
-        description: Every program's facts and reports, as one JSON file, for a verdict script to read.
+        description: Every program's facts and the values it wrote, as one JSON file, for a verdict script to read.
       outcome:
         type: outcome
         description: Whether every program was started and measured, or a source did not compile.
         once: [compile_error]
-        outcomes:
-          accepted: every program was started and measured, however it ended
-          compile_error: a program's source does not compile, so nothing runs
+        outcomes: {finished: green, compile_error: purple}
   build:
-    description: Compiles a program and runs nothing, so saving a task can check that its programs compile.
-    limits: {time_ms: 1000, cpu_ms: 1000, memory_mb: 1728, pids: 160, output_mb: 64, gpus: 0, once_time_ms: 40000}
+    description: Compiles a program and runs nothing, or with no program makes its language's packages ready, so saving a task can check that its programs compile and its packages build.
+    limits: {time_ms: 1000, memory_mb: 64, pids: 160, output_mb: 64, gpus: 0, once_time_ms: 40000}
+    limits_from:
+      memory_mb:
+        - input: language
+          add: 64
+          values: {c: 192, cpp: 704, java: 256, kotlin: 1600, python: 128, ipynb: 128, javascript: 128, typescript: 704, csharp: 128, rust: 256, r: 512, ruby: 128}
     inputs:
       environment:
         type: file
         runs: false
-        description: The locked environment for this platform, with a link to each of its pieces.
-      source:
+        description: The locked packages of the program's own set for this platform, with a link to each piece.
+      program:
         type: folder
+        many: true
         runs: true
-        description: The program's source files, with their layout.
+        optional: true
+        description: The program's code, one file or folder or several, put in one folder, where two may not hold the same name; with none, only its language's packages are made ready.
       language:
         type: enum
         options: [c, cpp, java, kotlin, python, ipynb, javascript, typescript, csharp, rust, r, ruby]
-        description: The language the source is written in; ipynb is a Jupyter notebook.
+        description: The language the program is written in; ipynb is a Jupyter notebook.
       entry:
         type: text
         optional: true
-        description: The file the program starts from, when the folder holds more than one that could be.
+        description: The file the program starts from, when more than one could be.
     outputs:
       log:
         type: text
@@ -239,6 +249,4 @@ forms:
         type: outcome
         once: [compile_error]
         description: Whether the source compiles.
-        outcomes:
-          accepted: the source compiles
-          compile_error: it does not
+        outcomes: {finished: green, compile_error: purple}

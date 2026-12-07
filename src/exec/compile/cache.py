@@ -1,5 +1,5 @@
 """The machine's cache of compiled programs, in the step's `/cache`
-volume:
+folder:
 
     /cache/programs/<key>/program      the compiled program, mode 0444
     /cache/programs/<key>/result.json  {outcome, log, program_sha256, created}
@@ -44,7 +44,7 @@ worst, and three short values."""
 @dataclass(frozen=True)
 class Cached:
     """A compile as the cache holds it: its outcome, its log, and on
-    `accepted` the program's SHA-256."""
+    `finished` the program's SHA-256."""
 
     outcome: str
     log: str
@@ -52,7 +52,7 @@ class Cached:
 
 
 def in_use() -> bool:
-    """Whether the step has the machine's cache volume."""
+    """Whether the step has the machine's cache folder."""
     return CACHE.is_dir()
 
 
@@ -74,12 +74,14 @@ def key(
     source: Path,
     environment: str,
     packages: list[str],
+    edition: str | None,
 ) -> str:
     """The key of a compile: the SHA-256 of a canonical JSON of the
     toolchain line, the language, the fingerprint of the locked
     `environment` it compiles in, the conda `packages` the task asked for
-    by name, which a C or C++ program is linked against and the
-    fingerprint does not hold, what was given the compiler, and each file
+    by name, which a C or C++ program is linked against, and the Rust
+    `edition`, neither of which the fingerprint holds, what was given the
+    compiler, and each file
     of the prepared copy at `source`, its path and its SHA-256, by path."""
     files = [[path, file_sha256(source / path)] for path in sources.files]
     document = {
@@ -91,6 +93,7 @@ def key(
         "files": sorted(files),
         "environment": environment,
         "packages": sorted(packages),
+        "edition": edition,
     }
     text = json.dumps(document, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
@@ -176,7 +179,7 @@ def look_up(key: str, program: Path) -> Cached | None:
         thrown_out(key, folder, program, error)
         return None
     try:
-        if found.outcome == "accepted":
+        if found.outcome == "finished":
             copied = copy_plain(folder / "program", program)
             if copied != found.program_sha256:
                 raise ValueError("the program is not the one stored")
@@ -217,7 +220,7 @@ def read_result(path: Path) -> Cached:
     sha256 = document.get("program_sha256")
     if not isinstance(log, str) or len(log) > 2 * LOG_LIMIT:
         raise ValueError("result.json has no log")
-    if outcome == "accepted" and isinstance(sha256, str) and len(sha256) == 64:
+    if outcome == "finished" and isinstance(sha256, str) and len(sha256) == 64:
         return Cached(outcome, log, sha256)
     if outcome == "compile_error" and sha256 is None:
         return Cached(outcome, log, None)

@@ -1,17 +1,52 @@
 """What every part of exec shares: the contract version, the most a
-program may print, the `PATH` every box gets, a plain file name, and the
-error that ends the step, a full disk's among them.
+program may leave in its outbox, the `PATH` every box gets, a plain file
+name, its declaration, and the error that
+ends the step, a full disk's among them.
 """
 
 import errno
+import functools
 import re
+from pathlib import Path
+from typing import Any
+
+import yaml
 
 SCHEMA_VERSION = 6
 OUTPUT_LIMIT = 32 * 1024 * 1024
+"""The most bytes a run's standard output and outbox hold together."""
+OUTBOX_FILES = 1000
+"""The most files and folders a program's outbox may hold, shared equally
+between the programs of a several-programs item."""
 RUN_PATH = "/env/bin:/usr/local/bin:/usr/bin:/bin"
 FILE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
-"""A name a named file is placed under in the run's working directory: never
-`.` or `..`, never a path, never hidden."""
+"""A name a data item is placed under in `/data`, or an outbox entry is
+copied under: never `.` or `..`, never a path, never hidden."""
+DECLARATION = Path("/usr/local/lib/unicon-exec/primitive.yaml")
+"""exec's `primitive.yaml`, which the image keeps beside exec's package."""
+
+
+@functools.cache
+def declared() -> dict[str, Any]:
+    """exec's `primitive.yaml`, the one home of the figures and rules it
+    declares and reads at run time."""
+    document: dict[str, Any] = yaml.safe_load(DECLARATION.read_text())
+    return document
+
+
+def form(name: str) -> dict[str, Any]:
+    """One form of the declaration."""
+    found: dict[str, Any] = declared()["forms"][name]
+    return found
+
+
+def source_builds() -> dict[str, int]:
+    """What the declaration says of building a locked package from its
+    source: `time_ms`, the most one build may take, `memory_mb`, the box
+    of one with no C code, and `c_memory_mb`, the box of one holding C
+    code."""
+    builds: dict[str, int] = declared()["source_builds"]
+    return builds
 
 
 class PrimitiveError(Exception):

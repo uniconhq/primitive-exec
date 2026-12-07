@@ -5,6 +5,8 @@ import asyncio
 import contextlib
 import json
 import os
+import pickle
+import platform
 import re
 import shutil
 import stat
@@ -15,7 +17,7 @@ import tempfile
 import time
 import urllib.request
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -49,6 +51,15 @@ exec's own container, so both installers write `/env` into what they
 install and still link from the store, which a bind mount, a mount of its
 own, would turn into copies."""
 UV = Path("/usr/local/lib/unicon-exec/bin/uv")
+PLATFORMS = {
+    "x86_64": "linux-64",
+    "amd64": "linux-64",
+    "aarch64": "linux-aarch64",
+    "arm64": "linux-aarch64",
+}
+"""The lock's platform for each machine `platform.machine()` names."""
+PIECES = ("conda", "pypi", "sdists", "build", "maven", "npm")
+"""A language's lists of pieces in the lock."""
 WHEEL_NAME = re.compile(r"^[A-Za-z0-9_.+!-]+\.whl$")
 JAR_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.+-]*\.jar$")
 NPM_NAME = r"(?:@[A-Za-z0-9_~-][A-Za-z0-9_.~-]*/)?[A-Za-z0-9_~-][A-Za-z0-9_.~-]*"
@@ -98,16 +109,33 @@ class Lock:
     platform: str
     pieces: dict[str, str]
     conda: list[dict[str, Any]]
-    pypi: list[dict[str, Any]] = field(default_factory=list)
-    maven: list[dict[str, Any]] = field(default_factory=list)
-    npm: list[dict[str, Any]] = field(default_factory=list)
-    packages: list[str] = field(default_factory=list)
+    pypi: list[dict[str, Any]]
+    sdists: list[dict[str, Any]]
+    """Python packages with no wheel, by their source, built on the machine."""
+    build: list[dict[str, Any]]
+    """The wheels the sources are built with, never installed."""
+    maven: list[dict[str, Any]]
+    npm: list[dict[str, Any]]
+    packages: list[str]
     """The conda packages the task asked for by name beside the
     toolchain, which a C or C++ program is linked against."""
+    edition: str | None
+    """The Rust edition the task asked for, which only Rust's lock holds."""
+    compiler: str | None
+    """The C compiler the conda packages hold for a source that holds C
+    code, as `gcc 16.2.0`, which builds in a larger box (`c_memory_mb`
+    in `primitive.yaml`)."""
 
 
 CONDA_FIELDS = {"sha256": str, "file_name": str, "size": int, "record": dict}
 PYPI_FIELDS = {"sha256": str, "file_name": str, "size": int}
+SDIST_FIELDS = {
+    "sha256": str,
+    "file_name": str,
+    "size": int,
+    "name": str,
+    "version": str,
+}
 MAVEN_FIELDS = {"sha256": str, "file_name": str, "size": int}
 NPM_FIELDS = {"sha256": str, "path": str, "size": int}
 RATTLER_ERRORS = (
@@ -124,58 +152,83 @@ RATTLER_ERRORS = (
 them sharing a base but `Exception`."""
 
 
-def read_lock(lock_file: Path, language: str) -> Lock:
-    """The part of the lock at `lock_file` for `language`, or a step fault
-    naming what is wrong with it."""
+@dataclass(frozen=True)
+class LockedSet:
+    """A program's `environment` input: the task's lock file, the set of
+    it the program uses, and where its pieces are fetched from, each by
+    its SHA-256 under `store`."""
+
+    lock: Path
+    set: str
+    store: str
+
+
+def read_lock(environment: LockedSet, language: str) -> Lock:
+    """The part of the environment's lock for `language`, in its set and
+    for this machine's platform, or a step fault naming what is wrong
+    with it."""
     unreadable = PrimitiveError("the environment lock could not be read")
     try:
-        document = json.loads(lock_file.read_bytes())
+        document = json.loads(environment.lock.read_bytes())
     except (OSError, ValueError) as error:
         raise unreadable from error
-    if not isinstance(document, dict) or not isinstance(
-        document.get("languages"), dict
+    if not (
+        isinstance(document, dict)
+        and document.get("version") == 4
+        and document.get("prefix") == "/env"
+        and isinstance(document.get("sets"), dict)
     ):
         raise unreadable
-    entry = document["languages"].get("python" if language == "ipynb" else language)
+    held = document["sets"].get(environment.set)
+    if not isinstance(held, dict):
+        raise PrimitiveError(f"the environment locks no set {environment.set}")
+    machine = PLATFORMS.get(platform.machine().lower())
+    languages = held.get(machine)
+    if not isinstance(languages, dict):
+        raise PrimitiveError(
+            f"the environment locks nothing for this machine, {machine}"
+        )
+    entry = languages.get("python" if language == "ipynb" else language)
     if entry is None:
         raise PrimitiveError(f"the environment does not lock {language}")
-    pieces = document.get("pieces")
     if not (
-        document.get("version") == 3
-        and document.get("prefix") == "/env"
-        and isinstance(entry, dict)
+        isinstance(entry, dict)
         and isinstance(entry.get("fingerprint"), str)
         and DIGEST.fullmatch(entry["fingerprint"])
-        and isinstance(pieces, dict)
-        and all(isinstance(name, str) for name in [*pieces, *pieces.values()])
-        and shaped(entry.get("conda", []), CONDA_FIELDS)
-        and shaped(entry.get("pypi", []), PYPI_FIELDS)
-        and shaped(entry.get("maven", []), MAVEN_FIELDS)
-        and shaped(entry.get("npm", []), NPM_FIELDS)
-        and isinstance(entry.get("asked", {}), dict)
-        and isinstance(asked := entry.get("asked", {}).get("conda", []), list)
+        and shaped(entry.get("conda"), CONDA_FIELDS)
+        and shaped(entry.get("pypi"), PYPI_FIELDS)
+        and shaped(entry.get("sdists"), SDIST_FIELDS)
+        and shaped(entry.get("build"), PYPI_FIELDS)
+        and shaped(entry.get("maven"), MAVEN_FIELDS)
+        and shaped(entry.get("npm"), NPM_FIELDS)
+        and isinstance(entry.get("asked"), dict)
+        # A lock leaves out the conda packages asked by name when there are none.
+        and isinstance(asked := entry["asked"].get("conda", []), list)
         and all(isinstance(name, str) for name in asked)
+        and isinstance(edition := entry["asked"].get("edition"), str)
+        == (language == "rust")
+        and "compiler" in entry
+        and (entry["compiler"] is None or isinstance(entry["compiler"], str))
     ):
         raise unreadable
-    platform = document.get("platform")
-    unknown = PrimitiveError(
-        f"the environment lock names no platform conda knows: {platform!r}"
-    )
-    if not isinstance(platform, str):
-        raise unknown
-    try:
-        rattler.Subdir(platform)
-    except (TypeError, ParseSubdirError) as error:
-        raise unknown from error
+    pieces = {
+        piece["sha256"]: f"{environment.store}/{piece['sha256']}"
+        for source in PIECES
+        for piece in entry[source]
+    }
     return Lock(
         entry["fingerprint"],
-        platform,
+        str(machine),
         pieces,
-        entry.get("conda", []),
-        entry.get("pypi", []),
-        entry.get("maven", []),
-        entry.get("npm", []),
+        entry["conda"],
+        entry["pypi"],
+        entry["sdists"],
+        entry["build"],
+        entry["maven"],
+        entry["npm"],
         [found[0] for name in asked if (found := CONDA_NAME.match(name))],
+        edition,
+        entry["compiler"],
     )
 
 
@@ -193,6 +246,15 @@ def shaped(value: object, fields: dict[str, type]) -> bool:
     )
 
 
+class BuildError(PrimitiveError):
+    """A locked package that did not build on this machine, with what its
+    build printed."""
+
+    def __init__(self, log: str) -> None:
+        super().__init__(log)
+        self.log = log
+
+
 class Toolchain:
     """A language's locked toolchain for the batch: the fingerprint its
     compiles are keyed by, read from the lock, and its folder, assembled
@@ -205,6 +267,7 @@ class Toolchain:
         self.lock = lock
         self.stack = stack
         self.environment: Environment | None = None
+        self.failed: BuildError | None = None
 
     @property
     def fingerprint(self) -> str:
@@ -212,9 +275,18 @@ class Toolchain:
         return self.lock.fingerprint
 
     def folder(self) -> Path:
-        """The assembled folder, assembled now if it is not yet."""
+        """The assembled folder, assembled now if it is not yet. A package
+        that did not build fails every later call too."""
+        if self.failed is not None:
+            raise self.failed
         if self.environment is None:
-            self.environment = self.stack.enter_context(assembled(self.root, self.lock))
+            try:
+                self.environment = self.stack.enter_context(
+                    assembled(self.root, self.lock)
+                )
+            except BuildError as error:
+                self.failed = error
+                raise
         return self.environment.folder
 
 
@@ -227,7 +299,7 @@ def assembled(root: Path, lock: Lock) -> Iterator[Environment]:
     folders of its own and none waits on or assembles another's."""
     fingerprint = lock.fingerprint
     if not cache.in_use():
-        raise PrimitiveError("the environment needs the machine's /cache volume")
+        raise PrimitiveError("the environment needs the machine's /cache folder")
     tools = cache.toolchain()
     if not DIGEST.fullmatch(tools):
         raise PrimitiveError(
@@ -287,9 +359,9 @@ def construct(root: Path, lock: Lock, folder: Path, tools: str) -> None:
                 tempfile.mkdtemp(prefix=f"{folder.name}.", dir=folder.parent)
             )
             try:
-                build(Path(fetched), lock, temporary)
+                built = build(Path(fetched), lock, temporary, tools)
                 placed = place_files(Path(fetched), lock, temporary)
-                entries = sorted({*checked(temporary, lock), *placed})
+                entries = sorted({*checked(temporary, lock), *placed, *built})
                 seal(temporary)
                 (temporary / "ready.json").write_text(
                     json.dumps(marker(lock.fingerprint, tools) | {"store": entries})
@@ -316,44 +388,99 @@ def construct(root: Path, lock: Lock, folder: Path, tools: str) -> None:
         ) from error
 
 
-def build(fetched: Path, lock: Lock, folder: Path) -> None:
-    """Install the lock's conda packages, then its wheels, into `folder`:
-    through `ENV`, a link to it for the build, or, where that cannot be
-    made, at its own path with `/env` written in its place, the launchers
-    uv writes pointed at `/env` after."""
-    with through_env(folder) as prefix:
-        asyncio.run(
-            install_conda(fetched, lock.pieces, lock.conda, prefix, lock.platform)
-        )
-        if lock.pypi:
+def build(fetched: Path, lock: Lock, folder: Path, tools: str) -> list[str]:
+    """Install the lock's conda packages, in a child process
+    (`install_apart`), then its wheels and the wheels its sources build to
+    on this machine, into `folder` through `ENV`, a link to it for the
+    build. Return the store entries of the built wheels."""
+    from exec.compile.sdist import built_wheels, check_needs
+
+    entries: list[str] = []
+    with through_env(folder):
+        install_apart(fetched, lock)
+        if lock.pypi or lock.sdists:
             if len(list((folder / "lib").glob("python*/site-packages"))) != 1:
                 raise PrimitiveError(
                     "the locked Python has no unique site-packages folder"
                 )
-            install_wheels(prefix, stored_wheels(fetched, lock))
-    if prefix != ENV:
-        point_launchers(folder)
+            built = built_wheels(fetched, lock, folder, tools)
+            entries = [f"wheels/{wheel.parent.name}" for wheel in built]
+            install_wheels(
+                ENV, [*stored_wheels(fetched, lock.pieces, lock.pypi), *built]
+            )
+            if built:
+                check_needs(ENV, lock)
+    return entries
 
 
 @contextlib.contextmanager
-def through_env(folder: Path) -> Iterator[Path]:
-    """The path to install into `folder` through: `ENV`, made a link to it
-    for the block and removed after, or `folder` itself where `ENV` cannot
-    be made, as when the container's root is read-only."""
+def through_env(folder: Path) -> Iterator[None]:
+    """`ENV` made a link to `folder` for the block, and removed after. Where
+    it cannot be made, the step fails, saying why."""
     try:
         ENV.symlink_to(folder, target_is_directory=True)
-    except OSError:
-        yield folder
-        return
+    except OSError as error:
+        raise PrimitiveError(
+            f"exec could not link {ENV} to the environment it assembles: "
+            f"{error.strerror}"
+        ) from None
     try:
-        yield ENV
+        yield
     finally:
         with contextlib.suppress(OSError):
             ENV.unlink()
 
 
-def stored_wheels(fetched: Path, lock: Lock) -> list[Path]:
-    """Each locked wheel at its path in the store,
+def install_apart(fetched: Path, lock: Lock) -> None:
+    """Install the lock's conda packages at `ENV` in a forked child process,
+    failing here with what it said, and with its cause when that is an
+    `OSError`, which says whether the disk was full. The memory the
+    installer takes is freed as the child exits, before any box starts;
+    exec's own process would keep most of it."""
+    reading, writing = os.pipe()
+    child = os.fork()
+    if child == 0:
+        ended = 1
+        try:
+            os.close(reading)
+            with os.fdopen(writing, "wb") as said:
+                try:
+                    asyncio.run(
+                        install_conda(
+                            fetched, lock.pieces, lock.conda, ENV, lock.platform
+                        )
+                    )
+                except BaseException as error:
+                    cause = error.__cause__
+                    kept = cause if isinstance(cause, OSError) else None
+                    pickle.dump((str(error), kept), said)
+            ended = 0
+        finally:
+            os._exit(ended)
+    os.close(writing)
+    with os.fdopen(reading, "rb") as said:
+        told = said.read()
+    _, status = os.waitpid(child, 0)
+    code = os.waitstatus_to_exitcode(status)
+    if code < 0:
+        raise PrimitiveError(
+            "the locked conda environment could not be installed: its "
+            f"installer was killed by signal {-code}"
+        )
+    if code != 0:
+        raise PrimitiveError(
+            "the locked conda environment could not be installed: its "
+            f"installer exited with code {code}"
+        )
+    if told:
+        message, cause = pickle.loads(told)
+        raise PrimitiveError(message) from cause
+
+
+def stored_wheels(
+    fetched: Path, pieces: dict[str, str], locked: list[dict[str, Any]]
+) -> list[Path]:
+    """Each wheel of `locked` at its path in the store,
     `wheels/<sha256>/<file name>`, as uv is always handed it. uv keys a
     wheel it has unpacked by its file's path and inode change time, so a
     wheel is written there once, from its verified piece, and never
@@ -362,17 +489,13 @@ def stored_wheels(fetched: Path, lock: Lock) -> list[Path]:
     its name says. It is a copy, not a link of the piece, which would
     share the piece's inode, whose times are its age for eviction."""
     wheels = []
-    for wheel in lock.pypi:
+    for wheel in locked:
         digest, name = wheel["sha256"], wheel["file_name"]
-        if (
-            not DIGEST.fullmatch(digest)
-            or digest not in lock.pieces
-            or not WHEEL_NAME.fullmatch(name)
-        ):
-            raise PrimitiveError("the environment is missing a wheel piece")
+        if not DIGEST.fullmatch(digest) or not WHEEL_NAME.fullmatch(name):
+            raise PrimitiveError("the environment names an unsafe wheel piece")
         stored = cache.CACHE / "store" / "wheels" / digest / name
         if not holds(stored, wheel["size"], digest):
-            piece = fetch(lock.pieces[digest], fetched / digest)
+            piece = fetch(pieces[digest], fetched / digest)
             if not holds(piece, wheel["size"], digest):
                 raise PrimitiveError(
                     "an environment piece does not match its SHA-256 and size"
@@ -464,28 +587,6 @@ def install_wheels(prefix: Path, wheels: list[Path]) -> None:
             "the locked wheels could not be installed: "
             + ("; ".join(said)[:500] or f"uv exited with code {done.returncode}")
         )
-
-
-def point_launchers(folder: Path) -> None:
-    """Point each launcher uv wrote in `folder`'s `bin/`, installed at the
-    folder's own path, at `/env/bin/python3`, as uv writes it through
-    `/env`: its first line names the folder's Python or, when that path is
-    too long for a first line, the shell lines uv writes in its place do."""
-    python = f"{folder}/bin/python3"
-    starts = [
-        f"#!{python}\n".encode(),
-        f"#!/bin/sh\n'''exec' '{python}' \"$0\" \"$@\"\n' '''\n".encode(),
-    ]
-    for path in (folder / "bin").iterdir():
-        if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1:
-            continue
-        content = path.read_bytes()
-        for start in starts:
-            if content.startswith(start):
-                path.write_bytes(
-                    f"#!{PREFIX}/bin/python3\n".encode() + content[len(start) :]
-                )
-                break
 
 
 def checked(folder: Path, lock: Lock) -> list[str]:
@@ -626,7 +727,7 @@ async def install_records(
     platform: str,
 ) -> None:
     """Install the verified conda `records` at `target` from rattler's cache
-    in the store, `/env` written into each, with no link script run. Each
+    in the store, `target` written into each, with no link script run. Each
     record's metadata goes in a folder of its own outside `/work`, since
     rattler reads it from a file."""
     with tempfile.TemporaryDirectory(prefix="conda-") as work:
@@ -636,11 +737,10 @@ async def install_records(
             digest, filename = str(record["sha256"]), str(record["file_name"])
             if (
                 not DIGEST.fullmatch(digest)
-                or digest not in pieces
                 or Path(filename).name != filename
                 or "\\" in filename
             ):
-                raise PrimitiveError("the environment is missing a safe conda piece")
+                raise PrimitiveError("the environment names an unsafe conda piece")
             piece = fetch(pieces[digest], fetched / digest)
             if (
                 not piece.is_file()
@@ -671,7 +771,6 @@ async def install_records(
         await rattler.install(
             prepared,
             target_prefix=target,
-            alternative_target_prefix=PREFIX,
             platform=rattler.Subdir(platform),
             execute_link_scripts=False,
             show_progress=False,
@@ -749,8 +848,8 @@ def stored_file(
     renamed first is kept. Its folders and files are read-only, as every
     folder that links them sees them."""
     digest = piece["sha256"]
-    if not DIGEST.fullmatch(digest) or digest not in lock.pieces:
-        raise PrimitiveError("the environment is missing a file piece")
+    if not DIGEST.fullmatch(digest):
+        raise PrimitiveError("the environment names an unsafe file piece")
     entry: Path = cache.CACHE / "store" / "files" / digest
     if entry.is_dir() and not entry.is_symlink():
         return entry

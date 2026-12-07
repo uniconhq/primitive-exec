@@ -1,0 +1,94 @@
+'on':
+  workflow_call:
+    inputs:
+      workflow_sha:
+        type: string
+        required: true
+      prefix:
+        type: string
+        default: ''
+      run:
+        type: string
+        required: true
+      code:
+        type: string
+        default: 'null'
+      name:
+        type: string
+        default: 'null'
+    outputs:
+      words:
+        value: '{"step": "${{ inputs.prefix }}count", "output": "output"}'
+jobs:
+  box:
+    name: acme/inner@v1
+    uses: acme/inner.workflow/.forgejo/workflows/main.yml@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+    with:
+      workflow_sha: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+      prefix: ${{ inputs.prefix }}box.
+      run: ${{ inputs.run }}
+      source: ${{ inputs.code }}
+      'n': '"3"'
+      label: ${{ inputs.name }}
+  count:
+    name: ${{ inputs.prefix }}count
+    needs:
+    - box
+    runs-on: unicon-exec-${{ fromJSON(inputs.run).exec_slot }}
+    timeout-minutes: ${{ fromJSON(inputs.run).minutes[format('{0}count', inputs.prefix)] }}
+    container:
+      volumes:
+      - unicon-cache:/cache
+    steps:
+    - uses: actions/checkout@main
+      with:
+        path: step/in/task
+        lfs: true
+        persist-credentials: false
+        sparse-checkout-cone-mode: false
+        sparse-checkout: "${{ join(fromJSON(needs.box.outputs.result).task, fromJSON('\"\\n\"')) }}\n/lock.json"
+    - uses: actions/checkout@main
+      if: fromJSON(needs.box.outputs.result).entrant
+      with:
+        repository: ${{ fromJSON(inputs.run).submission_repo }}
+        ref: ${{ fromJSON(inputs.run).submission_commit }}
+        token: ${{ fromJSON(inputs.run).submission_token }}
+        path: step/in/submission
+        lfs: true
+        persist-credentials: false
+        sparse-checkout-cone-mode: false
+        sparse-checkout: "/submission.json\n${{ fromJSON(needs.box.outputs.result).entrant && format('/files/{0}/', fromJSON(needs.box.outputs.result).entrant) || '' }}"
+    - uses: actions/checkout@main
+      with:
+        repository: acme/outer.workflow
+        ref: ${{ inputs.workflow_sha }}
+        path: step/in/workflow
+        lfs: false
+        persist-credentials: false
+        sparse-checkout-cone-mode: false
+        sparse-checkout: /count/
+    - run: "cd step/in/workflow\ngit ls-files -z | while IFS= read -r -d '' file; do\n  if [ -f \"$file\" ] && git lfs pointer --check --file \"$file\"; then\n    git lfs smudge -- \"$file\" < \"$file\" > \"$file.lfs\" || exit 1\n    mv \"$file.lfs\" \"$file\"\n  fi\ndone"
+    - uses: forgejo/download-artifact@main
+      if: fromJSON(needs.box.outputs.result).step
+      continue-on-error: true
+      with:
+        name: out-${{ fromJSON(needs.box.outputs.result).step }}
+        path: step/in/art/out-${{ fromJSON(needs.box.outputs.result).step }}
+    - name: unicon/exec
+      run: /usr/local/bin/exec step
+      continue-on-error: true
+      env:
+        RUNS: ${{ toJSON(fromJSON(inputs.run).runs) }}
+        UNICON_STEP_MEMORY_MB: ${{ fromJSON(inputs.run).memory[format('{0}count', inputs.prefix)] }}
+        TYPES: '{"environment": "file", "program": "folder", "language": "enum", "entry": "text", "data": "named_files", "manifest": "file", "cpu_time_limit": "number", "wall_time_limit": "number", "memory_limit": "number", "programs": {"environment": "file", "program": "folder", "language": "enum", "entry": "text", "data": "named_files", "manifest": "file", "cpu_time_limit": "number", "wall_time_limit": "number", "memory_limit": "number", "stops_others": "boolean"}, "links": "links"}'
+        PORT_program/0: '{"workflow": "/count/"}'
+        PORT_language: '"python"'
+        PORT_data/text: ${{ needs.box.outputs.result }}
+        PORT_memory_limit: '"256"'
+        PORT_environment: '{"task": "/lock.json", "set": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"}'
+    - run: find step -path step/in -prune -o -type d -o -type f -links 1 -o -print -exec false {} +
+    - uses: forgejo/upload-artifact@main
+      with:
+        name: out-${{ inputs.prefix }}count
+        path: "step/outputs.json\nstep/out\nstep/skipped"
+        if-no-files-found: ignore

@@ -1,0 +1,61 @@
+'on':
+  workflow_dispatch:
+    inputs:
+      run:
+        required: true
+jobs:
+  build-compare:
+    name: build-compare
+    runs-on: unicon-exec-${{ fromJSON(inputs.run).exec_slot }}
+    timeout-minutes: ${{ fromJSON(inputs.run).minutes['build-compare'] }}
+    container:
+      volumes:
+      - unicon-cache:/cache
+    steps:
+    - uses: actions/checkout@main
+      with:
+        path: step/in/task
+        lfs: true
+        persist-credentials: false
+        sparse-checkout-cone-mode: false
+        sparse-checkout: /lock.json
+    - uses: actions/checkout@main
+      with:
+        repository: unicon/classic.workflow
+        ref: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        path: step/in/pins/0
+        lfs: false
+        persist-credentials: false
+        sparse-checkout-cone-mode: false
+        sparse-checkout: /diff/
+    - run: "cd step/in/pins/0\ngit ls-files -z | while IFS= read -r -d '' file; do\n  if [ -f \"$file\" ] && git lfs pointer --check --file \"$file\"; then\n    git lfs smudge -- \"$file\" < \"$file\" > \"$file.lfs\" || exit 1\n    mv \"$file.lfs\" \"$file\"\n  fi\ndone"
+    - name: unicon/exec
+      run: /usr/local/bin/exec step
+      continue-on-error: true
+      env:
+        RUNS: ${{ toJSON(fromJSON(inputs.run).runs) }}
+        UNICON_STEP_MEMORY_MB: ${{ fromJSON(inputs.run).memory['build-compare'] }}
+        TYPES: '{"environment": "file", "program": "folder", "language": "enum", "entry": "text", "data": "named_files", "manifest": "file", "cpu_time_limit": "number", "wall_time_limit": "number", "memory_limit": "number", "programs": {"environment": "file", "program": "folder", "language": "enum", "entry": "text", "data": "named_files", "manifest": "file", "cpu_time_limit": "number", "wall_time_limit": "number", "memory_limit": "number", "stops_others": "boolean"}, "links": "links"}'
+        PORT_program/0: '{"workflow": "/diff/", "pin": 0}'
+        PORT_language: '"python"'
+        PORT_environment: '{"task": "/lock.json", "set": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"}'
+    - run: find step -path step/in -prune -o -type d -o -type f -links 1 -o -print -exec false {} +
+    - uses: forgejo/upload-artifact@main
+      with:
+        name: out-build-compare
+        path: "step/outputs.json\nstep/out\nstep/skipped"
+        if-no-files-found: ignore
+  c1:
+    needs:
+    - build-compare
+    uses: unicon/classic.workflow/.forgejo/workflows/main.yml@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    with:
+      workflow_sha: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      prefix: c1-
+      run: ${{ inputs.run }}
+      code: '{"task": "/checks/good/"}'
+      language: '"python"'
+      input: '{"task": ["/1.in"]}'
+      answer: '{"task": ["/1.ans"]}'
+      time_limit: '"2"'
+      memory_limit: '"256"'

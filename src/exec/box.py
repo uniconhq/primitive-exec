@@ -9,20 +9,23 @@ import math
 import os
 import re
 import resource
-import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from stat import S_IMODE
 
 from exec.compile.recipes import Recipe
 from exec.inputs import Entry
-from exec.shared import RUN_PATH, PrimitiveError
+from exec.shared import RUN_PATH, PrimitiveError, form
 
-NAMED_FILE_MODE = 0o444
+DATA_MODE = 0o444
+DATA = "/data"
+"""Where a run reads its data, by their names."""
+OUTBOX = "out"
+"""The folder in each box, `/box/out`, where a program leaves what it gives
+back."""
 ISOLATE = "/usr/local/bin/isolate"
 LAUNCHER = "/usr/local/bin/box-launch"
 """The image's box launcher, from `src/box-launch.c`, which every program
@@ -49,18 +52,12 @@ BOX_CGROUPS = STEP_CGROUP / "isolate"
 CONTAINER_MEMORY = CGROUP / "memory.max"
 """The container's memory limit in bytes, or `max` for none: the machine's
 slot, which the step's own memory is never more than outside the tests."""
-STEP_MEMORY_KB = 192 * 1024
-"""What the step needs of its memory beside the boxes and the copies, at
-the least: exec itself, isolate and the kernel's own use."""
 STEP_MEMORY_VARIABLE = "UNICON_STEP_MEMORY_MB"
 CONTROLLERS = "+cpu +memory"
 BOX_DEV = Path("/run/boxdev")
 """The `/dev` every box gets in place of the container's, which in a
 privileged container holds the machine's devices, its disks among them."""
 BOX_DEVICES = ("null", "zero", "random", "urandom")
-STDIN_MOUNT = Path("/run/boxstdin")
-"""Where exec opens a run's `stdin` file: bound there, opened, and unbound
-at once, so the path of the open file is `/`, never its own."""
 BOX_LINKS = {
     "fd": "/proc/self/fd",
     "stdin": "/proc/self/fd/0",
@@ -98,11 +95,9 @@ BOX_FOLDERS = ("tmp", "shm")
 so they share its size and inode cap: isolate's own tmpfs for them takes
 no size or inode options, and held over a million files."""
 
-WRITE_BY_OTHERS = 0o022
 MS_NOSUID = 2
 MS_NODEV = 4
 MS_BIND = 4096
-MNT_DETACH = 2
 
 
 @dataclass(frozen=True)
@@ -115,24 +110,31 @@ class Run:
     exit code, or minus the signal that killed it. `memory_kb` is the peak of
     the box's cgroup (`cg-mem`). `out_of_memory` says the kernel killed a
     process of the box for the box's memory, and `no_inodes` that the box's
-    tmpfs had no file or folder left to give. `interrupted` says isolate
-    stopped the box because exec asked, and `wall_clock` that the wall
-    clock stopped it, which only the several-programs form tells.
+    tmpfs had no file or folder left to give. `over_output` says what it
+    printed and left in its outbox is over its limit. `interrupted` says
+    isolate stopped the box because exec asked, and `wall_clock` that the
+    wall clock stopped it, which only the several-programs form tells.
+    `wall_seconds` is the real time it took (`time-wall`).
     """
 
     status: str
     returncode: int
     cpu_seconds: float
     memory_kb: int
-    output_bytes: int
+    over_output: bool = False
     out_of_memory: bool = False
     no_inodes: bool = False
     interrupted: bool = False
     wall_clock: bool = False
+    wall_seconds: float = 0.0
 
 
-NOT_STARTED = Run("RE", 127, 0.0, 0, 0)
-"""A run that could not start, for its command line: a `runtime_error`."""
+def room_kb() -> int:
+    """What the step needs of its memory beside the boxes and the copies, at
+    the least: exec itself, isolate and the kernel's own use, the base
+    memory `primitive.yaml` gives a step. A language's install runs in a
+    child process that has ended before the first box."""
+    return int(form("build")["limits"]["memory_mb"]) * 1024
 
 
 def box_size_kb(entry: Entry, program_kb: int, own: Recipe) -> int:
@@ -140,32 +142,26 @@ def box_size_kb(entry: Entry, program_kb: int, own: Recipe) -> int:
     the memory limit and the recipe's headroom beside it, which holds what
     the program writes there before the size does, as every page it writes
     is charged to the box's memory, plus the program, `program_kb` in the
-    box, and the named files exec copies in, which are charged to exec's,
-    each to whole 4 KB pages."""
-    named = [*entry.files.values(), *entry.loads.values()]
-    return (
-        entry.memory_limit_kb
-        + own.headroom_kb
-        + program_kb
-        + sum(4 * -(-path.stat().st_size // 4096) for path in named)
-    )
+    box, which is charged to exec's. Its data is bound, not copied, so
+    takes none."""
+    return entry.memory_limit_kb + own.headroom_kb + program_kb
 
 
 def check_memory(needed_kb: int, memory_kb: int, run: str) -> None:
     """Refuse run `run`, before any program of the batch runs, when
-    `needed_kb`, its boxes' memory limits and the files copied into their
-    tmpfs, and `STEP_MEMORY_KB` are more than the step's memory,
+    `needed_kb`, its boxes' memory limits and the programs copied into
+    their tmpfs, and `room_kb` are more than the step's memory,
     `memory_kb`, or the container's, when that is less. The limit would
     otherwise kill first: a program, which isolate reads as the box's own
     kill, a `memory_limit` that was not the program's, or the step itself,
     which then writes no outputs at all."""
     held_kb = held_memory_kb(memory_kb)
-    if needed_kb + STEP_MEMORY_KB > held_kb:
+    if needed_kb + room_kb() > held_kb:
         raise PrimitiveError(
             f"the run {run} needs {math.ceil(needed_kb / 1024)} MB for its "
-            "memory limits and the files copied in beside them, and the "
+            "memory limits and the programs copied in beside them, and the "
             f"step's {held_kb // 1024} MB leaves "
-            f"{max(0, held_kb - STEP_MEMORY_KB) // 1024} MB for them"
+            f"{max(0, held_kb - room_kb()) // 1024} MB for them"
         )
 
 
@@ -179,34 +175,73 @@ def held_memory_kb(memory_kb: int) -> int:
     return memory_kb
 
 
-def place_files(cwd: Path, files: dict[str, Path]) -> None:
-    """Copy each named file into the run's working directory under its name,
-    readable and not writable, before the run's clock starts, so the program
-    opens `answer` or `input` as a plain relative path.
+def stage_data(folder: Path, data: dict[str, Path]) -> Path:
+    """Hard-link each data file, or each file of a data folder, keeping its
+    layout, into `folder`, a new folder on the step's disk, under its name,
+    for isolate to bind read-only as the box's `/data` (`data_binding`), so
+    a large file takes none of the box's memory.
 
-    Each run gets copies of its own, which go with its box, and nothing is
-    read back from them, so a run that makes its copy writable again, as the
-    copy's owner may, changes only what it reads itself.
+    Each file is made readable and not writable by anyone, as the run reads
+    it by its own mode and owner, and each folder too once filled; the bind
+    is read-only besides.
     """
-    cwd.mkdir(mode=0o755)
-    for name, source in files.items():
-        placed = cwd / name
-        try:
-            shutil.copyfile(source, placed)
-        except OSError as error:
-            raise PrimitiveError(
-                f"the named file {name} could not be placed: {error.strerror}"
-            ) from error
-        placed.chmod(NAMED_FILE_MODE)
+    folder.mkdir(parents=True)
+    for name, source in data.items():
+        if source.is_dir():
+            link_tree(source, folder / name)
+        else:
+            link_file(source, folder / name)
+    folder.chmod(0o555)
+    return folder
+
+
+def link_tree(source: Path, placed: Path) -> None:
+    """Hard-link the files of the folder `source` into `placed`, a new
+    folder, keeping its folders. Only plain files and folders are taken,
+    never a link."""
+    placed.mkdir()
+    with os.scandir(source) as listing:
+        for entry in listing:
+            if entry.is_dir(follow_symlinks=False):
+                link_tree(Path(entry.path), placed / entry.name)
+            elif entry.is_file(follow_symlinks=False):
+                link_file(Path(entry.path), placed / entry.name)
+    placed.chmod(0o555)
+
+
+def link_file(source: Path, placed: Path) -> None:
+    """Hard-link one data file to `placed`, read-only."""
+    os.link(source, placed)
+    placed.chmod(DATA_MODE)
+
+
+def read_ahead(data: Iterable[Path]) -> None:
+    """Read each data file, and each file of a data folder, just before the
+    box that reads it starts, so its page cache is charged to exec's cgroup
+    and not to the box. Only plain files, as `stage_data` links only those."""
+    for source in data:
+        if source.is_dir(follow_symlinks=False):
+            with os.scandir(source) as listing:
+                read_ahead(Path(entry.path) for entry in listing)
+        elif source.is_file(follow_symlinks=False):
+            with source.open("rb") as file:
+                while file.read(1024 * 1024):
+                    pass
+
+
+def data_binding(folder: Path) -> str:
+    """isolate's option binding the staged data `folder` at `/data`,
+    read-only and `noexec`."""
+    return f"--dir={DATA.lstrip('/')}={folder}:noexec"
 
 
 @dataclass(frozen=True)
 class Limits:
-    """What isolate holds a box to: CPU seconds over all its processes,
-    wall-clock seconds, the box's memory and the stack in kilobytes, and
-    the box user's processes and threads."""
+    """What isolate holds a box to: CPU seconds over all its processes, none
+    for no CPU limit, wall-clock seconds, the box's memory and the stack in
+    kilobytes, and the box user's processes and threads."""
 
-    time: float
+    time: float | None
     wall: float
     memory_kb: int
     processes: int
@@ -216,7 +251,6 @@ def isolate_command(
     number: int,
     meta: Path,
     entry: Entry,
-    reports: bool,
     more: list[str],
     run: list[str],
     own: Recipe,
@@ -228,18 +262,15 @@ def isolate_command(
     and its processes the recipe's.
 
     The environment holds only `PATH`, `HOME` and `TMPDIR`, both the working
-    directory, `LANG=C.UTF-8`, the recipe's run environment, and for a
-    program given a manifest (`reports`) `UNICON_REPORT`. The options in
-    `more` are the caller's own, then the recipe's. Standard error goes
+    directory, `LANG=C.UTF-8` and the recipe's run environment. The options
+    in `more` are the caller's own, then the recipe's. Standard error goes
     nowhere.
     """
     env = {"PATH": RUN_PATH, "HOME": "/box/run", "TMPDIR": "/box/run"}
     env["LANG"] = "C.UTF-8"
     env |= own.run_env
-    if reports:
-        env["UNICON_REPORT"] = "/box/report"
     memory_kb = entry.memory_limit_kb + own.headroom_kb
-    limits = Limits(entry.time_limit, entry.wall_limit, memory_kb, own.processes)
+    limits = Limits(entry.cpu_limit, entry.wall_limit, memory_kb, own.processes)
     options = [*more, *own.box, "--chdir=/box/run", "--stderr=/dev/null"]
     return box_command(number, meta, limits, env, options, run)
 
@@ -256,12 +287,12 @@ def box_command(
     made and filled, writing its meta file to `meta`.
 
     isolate holds every limit: CPU time over all the box's processes
-    (`--time`), the wall clock (`--wall-time`), the box's memory in its
-    cgroup, without swap (`--cg-mem`), the stack at the memory limit, and the
-    box user's processes (`--processes`). The box gets `/tmp` and `/dev/shm`
-    from its own tmpfs, the step's `/dev` of four devices, and of `/etc` only
-    `JAVA_CONFIG`, read-only, then `options`, and `env` as its whole
-    environment. The program starts through `LAUNCHER`, which runs it with
+    (`--time`), when there is one, the wall clock (`--wall-time`), the box's
+    memory in its cgroup, without swap (`--cg-mem`), the stack at the memory
+    limit, and the box user's processes (`--processes`). The box gets `/tmp`
+    and `/dev/shm` from its own tmpfs, the step's `/dev` of four devices,
+    and of `/etc` only `JAVA_CONFIG`, read-only, then `options`, and `env`
+    as its whole environment. The program starts through `LAUNCHER`, which runs it with
     that command line and environment once its filter is on.
     """
     box = BOX_ROOT / str(number) / "box"
@@ -271,7 +302,7 @@ def box_command(
         f"--box-id={number}",
         "--silent",
         f"--meta={meta}",
-        f"--time={limits.time}",
+        *([f"--time={limits.time}"] if limits.time is not None else []),
         f"--wall-time={limits.wall}",
         f"--cg-mem={limits.memory_kb}",
         f"--stack={limits.memory_kb}",
@@ -286,36 +317,6 @@ def box_command(
         LAUNCHER,
         *run,
     ]
-
-
-def open_stdin(path: Path) -> int:
-    """Open a run's `stdin` file through `STDIN_MOUNT`, bound there and
-    unbound once open. A box reads the path its standard input was opened
-    at through `/proc/self/fd/0`, and the file's own path under `/work/in`
-    may say which test it is; the path of a file opened through a mount
-    that is gone is `/`."""
-    STDIN_MOUNT.touch()
-    mount(path, STDIN_MOUNT, None, MS_BIND, None)
-    try:
-        return os.open(STDIN_MOUNT, os.O_RDONLY)
-    finally:
-        unmount(STDIN_MOUNT, MNT_DETACH)
-
-
-def hand_over(descriptor: int, run: str, users: range) -> None:
-    """Make run `run`'s `stdin` file, open on `descriptor`, safe to hand to
-    the box: the box can open it again through `/proc/self/fd/0`, by the
-    file's own mode and owner, so write for its group and others is taken
-    away, and a file one of the step's box users owns, who could write it
-    whatever its mode, is an error of the step."""
-    found = os.fstat(descriptor)
-    if found.st_uid in users:
-        raise PrimitiveError(
-            f"the stdin file of run {run} is owned by user {found.st_uid}, "
-            "a box user, who could change it from a box"
-        )
-    if found.st_mode & WRITE_BY_OTHERS:
-        os.fchmod(descriptor, S_IMODE(found.st_mode) & ~WRITE_BY_OTHERS)
 
 
 def isolate_said(code: int, said: str | bytes) -> str:
@@ -404,7 +405,7 @@ def step_memory_kb() -> int:
     """The step's memory in kilobytes, from `UNICON_STEP_MEMORY_MB`, which
     whoever starts the step sets, from the step's job: what the forge's
     planner gave the step, its largest item's boxes' memory limits, the
-    files copied in beside them, and the room `primitive.yaml` adds for
+    programs copied in beside them, and the room `primitive.yaml` adds for
     what the step does outside its boxes. The step is capped at it, so
     steps side by side in one slot of a machine stay within what each was
     planned; exec does not work it out again."""
@@ -460,7 +461,7 @@ def check_launcher() -> None:
     its filter up, checks that a call the filter refuses is refused, and
     exits 0. A run's box sends its standard error nowhere, so a launcher
     that could not set its filter up would end every run as the program's
-    `runtime_error`; here it is an error of the step, with what the
+    `crashed`; here it is an error of the step, with what the
     launcher said."""
     with tempfile.TemporaryDirectory(prefix="launcher-") as scratch:
         meta = Path(scratch) / "meta"
@@ -656,10 +657,10 @@ def mount(
         raise PrimitiveError(f"{target} could not be mounted: {os.strerror(code)}")
 
 
-def unmount(target: Path, flags: int = 0) -> None:
-    """Unmount what is mounted on `target`, as umount2(2) with `flags`,
-    raising on failure."""
-    if libc().umount2(os.fsencode(target), flags) != 0:
+def unmount(target: Path) -> None:
+    """Unmount what is mounted on `target`, as umount2(2), raising on
+    failure."""
+    if libc().umount2(os.fsencode(target), 0) != 0:
         code = ctypes.get_errno()
         raise PrimitiveError(f"{target} could not be unmounted: {os.strerror(code)}")
 

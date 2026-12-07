@@ -1,6 +1,6 @@
 [project]
 name = "primitive-exec"
-version = "4.0.0"
+version = "5.0.0"
 description = "The Unicon exec primitive: compile a program, run it under limits and measure the run."
 readme = "README.md"
 license = "MIT"
@@ -11,12 +11,13 @@ dependencies = []
 [project.urls]
 Source = "https://github.com/uniconhq/primitive-exec"
 
-# The program is a package with no dependencies, copied into the image as it is.
-# These are the tools that check it.
+# The program is copied into the image as it is, with its dependencies installed
+# there from requirements.txt. These are the tools that check it.
 [dependency-groups]
 dev = [
     "jsonschema==4.26.0",
     "mypy==2.3.1",
+    "packaging==26.3",
     "py-rattler==0.28.1",
     "pytest==9.1.1",
     "pyyaml==6.0.3",

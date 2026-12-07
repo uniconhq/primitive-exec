@@ -1,0 +1,61 @@
+'on':
+  workflow_dispatch:
+    inputs:
+      run:
+        required: true
+      results:
+        required: true
+jobs:
+  fetch:
+    runs-on: unicon-base
+    timeout-minutes: 5
+    steps:
+    - run: "case \"$RESULTS\" in \"$ORIGIN\"/*) ;; *) echo \"fetch: the results link is not the store's\" >&2; exit 1 ;; esac\nmkdir -p step/out\ncurl --fail --silent --show-error --max-redirs 0 --proto \"=${ORIGIN%%:*}\" --max-filesize 16384 --output step/out/runs.json \"$RESULTS\""
+      env:
+        RESULTS: ${{ inputs.results }}
+        ORIGIN: http://machines.test:3900
+    - uses: forgejo/upload-artifact@main
+      with:
+        name: out-fetch
+        path: step/out
+  exec-mean:
+    name: exec-mean
+    needs:
+    - fetch
+    runs-on: unicon-exec-${{ fromJSON(inputs.run).exec_slot }}
+    timeout-minutes: ${{ fromJSON(inputs.run).minutes['exec-mean'] }}
+    container:
+      volumes:
+      - unicon-cache:/cache
+    steps:
+    - uses: actions/checkout@main
+      with:
+        path: step/in/task
+        lfs: true
+        persist-credentials: false
+        sparse-checkout-cone-mode: false
+        sparse-checkout: "/programs/mean/\n/programs/mean/program.yaml\n/lock.json"
+    - uses: forgejo/download-artifact@main
+      continue-on-error: true
+      with:
+        name: out-fetch
+        path: step/in/art/out-fetch
+    - name: unicon/exec
+      run: /usr/local/bin/exec step
+      continue-on-error: true
+      env:
+        RUNS: ${{ toJSON(fromJSON(inputs.run).runs) }}
+        UNICON_STEP_MEMORY_MB: ${{ fromJSON(inputs.run).memory['exec-mean'] }}
+        TYPES: '{"environment": "file", "program": "folder", "language": "enum", "entry": "text", "data": "named_files", "manifest": "file", "cpu_time_limit": "number", "wall_time_limit": "number", "memory_limit": "number", "programs": {"environment": "file", "program": "folder", "language": "enum", "entry": "text", "data": "named_files", "manifest": "file", "cpu_time_limit": "number", "wall_time_limit": "number", "memory_limit": "number", "stops_others": "boolean"}, "links": "links"}'
+        PORT_program/0: '{"task": "/programs/mean/"}'
+        PORT_language: '"python"'
+        PORT_data/runs.json: '{"runs": ["1704e1d77872"]}'
+        PORT_manifest: '{"task": "/programs/mean/program.yaml"}'
+        PORT_memory_limit: '"256"'
+        PORT_environment: '{"task": "/lock.json", "set": "task"}'
+    - run: find step -path step/in -prune -o -type d -o -type f -links 1 -o -print -exec false {} +
+    - uses: forgejo/upload-artifact@main
+      with:
+        name: out-exec-mean
+        path: "step/outputs.json\nstep/out\nstep/skipped"
+        if-no-files-found: ignore

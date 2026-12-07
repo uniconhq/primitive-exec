@@ -1,7 +1,7 @@
-"""Reading the source folder before any compiler runs: its files, the entry
-named or found, and a copy laid out as the compiler reads it, as the
-language's recipe prepares it. Plain Python in exec, outside any box, on
-exec's own copy, under `PREPARE_SECONDS`.
+"""Reading the program before any compiler runs: its items' files, put in
+one folder, the entry named or found, and a copy laid out as the compiler
+reads it, as the language's recipe prepares it. Plain Python in exec,
+outside any box, on exec's own copy, under `PREPARE_SECONDS`.
 """
 
 import math
@@ -25,18 +25,21 @@ SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
 def prepare(
-    folder: Path,
+    program: tuple[Path, ...],
     source: Path,
     language: str,
     entry: str | None,
     deadline: float = math.inf,
 ) -> Sources:
-    """Copy the source folder to `source` and work out what to compile,
-    stopped as a compile error once `time.monotonic()` passes `deadline`.
+    """Copy the program's items, files and folders, into the one folder
+    `source` and work out what to compile, stopped as a compile error once
+    `time.monotonic()` passes `deadline`.
 
-    A folder of one file is that file, whatever it is called, copied under the
-    name it is compiled as. A larger folder is copied with its layout, its
-    sources are its files with the language's extensions, and the entry is
+    A folder's files keep its layout and a file its own name; two items
+    holding the same path are a compile error. A program of one file is that
+    file, whatever it is called, copied under the name it is compiled as. A
+    larger one is copied with its layout, its sources are its files with the
+    language's extensions, and the entry is
     the one named, or else the one source, or else, for a language whose
     recipe tells which source holds main, the one that does (see
     `holds_main`). For C and C++ a source other than the entry that holds
@@ -51,7 +54,7 @@ def prepare(
     ends as `compile_error` with a line in the log, never as the step
     killed at its time limit.
     """
-    sources = prepare_folder(folder, source, language, entry, deadline)
+    sources = prepare_folder(program, source, language, entry, deadline)
     prepared = recipe(language).prepared
     return sources if prepared is None else prepared(sources, source)
 
@@ -66,31 +69,35 @@ def in_time(deadline: float) -> None:
 
 
 def prepare_folder(
-    folder: Path,
+    program: tuple[Path, ...],
     source: Path,
     language: str,
     entry: str | None,
     deadline: float = math.inf,
 ) -> Sources:
-    """Copy the source folder to `source` and work out what to compile, as
+    """Copy the program to `source` and work out what to compile, as
     `prepare` says, a notebook still as it was written."""
     own = recipe(language)
-    files = folder_files(folder, deadline)
+    origins = program_files(program, deadline)
+    files = sorted(origins)
     for path in files:
         if PurePosixPath(path).parts[0] in own.links:
             raise CompileError(
-                f"the source folder holds {path}, where {own.name} programs have "
+                f"the program holds {path}, where {own.name} programs have "
                 f"their locked {PurePosixPath(path).parts[0]}"
             )
     if entry is not None:
         entry = entry_path(entry, files)
     if len(files) == 1:
-        name, main_class = single_file(folder / files[0], own)
-        copy_file(folder / files[0], source / name)
+        name, main_class = single_file(origins[files[0]], own)
+        copy_file(origins[files[0]], source / name)
         return Sources([name], [name], name, main_class)
+    for path in files:
+        in_time(deadline)
+        copy_file(origins[path], source / path)
     sources = [path for path in files if path.endswith(own.extensions)]
     if entry is None:
-        entry = find_entry(folder, sources, own, deadline)
+        entry = find_entry(source, sources, own, deadline)
     elif entry not in sources:
         raise CompileError(
             f"the entry {entry} is not a {own.name} source file"
@@ -98,18 +105,34 @@ def prepare_folder(
         )
     main_class = None
     if own.main_class is not None:
-        main_class = own.main_class(read_text(folder / entry), entry)
+        main_class = own.main_class(read_text(source / entry), entry)
     elif own.alone:
         kept = []
         for path in sources:
             in_time(deadline)
-            if path == entry or not holds_main(folder / path, own):
+            if path == entry or not holds_main(source / path, own):
                 kept.append(path)
         sources = kept
-    for path in files:
-        in_time(deadline)
-        copy_file(folder / path, source / path)
     return Sources(files, sources, entry, main_class)
+
+
+def program_files(
+    program: tuple[Path, ...], deadline: float = math.inf
+) -> dict[str, Path]:
+    """Each file of the program's items by its path in the one folder they
+    are put in: a folder's with its layout (`folder_files`), a file under
+    its own name. Two items holding the same path are a compile error."""
+    found: dict[str, Path] = {}
+    for item in program:
+        if item.is_dir():
+            named = {path: item / path for path in folder_files(item, deadline)}
+        else:
+            named = {item.name: item}
+        for path, origin in named.items():
+            if path in found:
+                raise CompileError(f"two items of the program hold {path}")
+            found[path] = origin
+    return found
 
 
 def folder_files(folder: Path, deadline: float = math.inf) -> list[str]:
@@ -147,13 +170,13 @@ def folder_files(folder: Path, deadline: float = math.inf) -> list[str]:
 
 
 def entry_path(entry: str, files: list[str]) -> str:
-    """The entry as a path relative to the folder, refusing one that is not a
-    file in it.
+    """The entry as a path relative to the program's folder, refusing one
+    that is not a file in it.
     """
     path = PurePosixPath(entry)
     relative = path.as_posix()
     if path.is_absolute() or ".." in path.parts or relative not in files:
-        raise CompileError(f"the entry {entry} is not a file in the source folder")
+        raise CompileError(f"the entry {entry} is not a file of the program")
     return relative
 
 
@@ -168,14 +191,13 @@ def find_entry(
     name = own.name
     if not sources:
         raise CompileError(
-            f"the source folder holds no {name} source file"
-            f" ({', '.join(own.extensions)})"
+            f"the program holds no {name} source file ({', '.join(own.extensions)})"
         )
     if len(sources) == 1:
         return sources[0]
     if own.holds_main is None:
         raise CompileError(
-            f"the entry is not clear: the source folder holds {len(sources)}"
+            f"the entry is not clear: the program holds {len(sources)}"
             f" {own.many}; name the one to run as the entry"
         )
     holders = []
@@ -238,7 +260,7 @@ def source_name(source: Path, suffixes: tuple[str, ...]) -> str:
 
 
 def copy_file(origin: Path, target: Path) -> None:
-    """Copy one file of the source folder, a failure being a compile error
+    """Copy one file of the program, a failure being a compile error
     but for a full disk, the step's error."""
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -247,5 +269,5 @@ def copy_file(origin: Path, target: Path) -> None:
         if full := no_room(error):
             raise full from error
         raise CompileError(
-            f"the source folder could not be copied to compile it: {error.strerror}"
+            f"the program could not be copied to compile it: {error.strerror}"
         ) from None

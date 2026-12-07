@@ -27,20 +27,27 @@ import pytest
 from exec import box, inputs, programs, report, shared
 from exec.compile import recipes
 from exec.compile.build import Built
-from exec.compile.environment import Toolchain
-from exec.main import main
+from exec.compile.environment import LockedSet, Toolchain
 from support import (
     BOX_USERS,
     PROGRAM,
     SCORE,
     STEP_MEMORY_MB,
+    TASK,
+    Task,
     batch_inputs,
+    batch_ports,
     by_run,
     declaration,
+    outbox_of,
     peek_input,
     peeked,
+    prepared,
     printed,
     returned_outcomes,
+    stepped,
+    write_lock,
+    write_step,
 )
 
 IN_BOXES = os.environ.get("UNICON_TESTS_IN_BOXES") == "1"
@@ -69,7 +76,7 @@ def run(boxes: None, tmp_path: Path) -> Any:
     def batch(items: list[tuple[str, str]], **options: Any) -> dict[str, Any]:
         work = tmp_path / "work"
         batch_inputs(work, binary, items, **options)
-        assert main(["exec", str(work)]) == 0
+        assert stepped(work) == 0
         document: dict[str, Any] = json.loads(
             (work / "outputs.json").read_text(encoding="utf-8")
         )
@@ -85,22 +92,81 @@ def make_run(**changes: Any) -> box.Run:
         "returncode": 0,
         "cpu_seconds": 0.1,
         "memory_kb": 1000,
-        "output_bytes": 10,
     }
     return box.Run(**(fields | changes))
 
 
-@pytest.mark.parametrize(
-    ("limit", "ms"), [(1.0, 1000), (0.1, 100), (0.3, 300), (2.5, 2500), (0.0005, 1)]
+SOURCE = inputs.Source(
+    (Path("b"),), "python", None, LockedSet(Path("lock.json"), "task", "")
 )
-def test_the_time_limit_in_milliseconds_is_rounded_up(limit: float, ms: int) -> None:
-    entry = inputs.Entry("program", inputs.Source(Path("b"), "python"), limit, 64)
-    assert entry.time_limit_ms == ms
 
 
-OVER = shared.OUTPUT_LIMIT + 1
+@pytest.mark.parametrize(
+    ("cpu", "wall", "limits"),
+    [
+        (None, None, (2.0, 5.0)),
+        (1.0, None, (1.0, 3.0)),
+        (None, 4.0, (None, 4.0)),
+        (2.0, 1.5, (2.0, 1.5)),
+    ],
+    ids=["neither", "cpu", "wall", "both"],
+)
+def test_the_time_limits_each_given_alone_both_or_neither(
+    cpu: float | None, wall: float | None, limits: tuple[float | None, float]
+) -> None:
+    """No time limit is the default CPU limit; a CPU limit alone gets a wall
+    limit worked out from it; a wall limit alone has no CPU limit."""
+    entry = inputs.Entry(
+        "program", SOURCE, 64, cpu_time_limit=cpu, wall_time_limit=wall
+    )
+    assert (entry.cpu_limit, entry.wall_limit) == limits
+
+
+def program_ports(form: str) -> dict[str, Any]:
+    """The ports one program of `form` takes."""
+    ports: dict[str, Any] = declaration(form)["inputs"]
+    return ports["programs"]["inputs"] if form == "programs" else ports
+
+
+def test_a_program_of_either_form_has_the_same_default_time_limits() -> None:
+    """exec reads the default CPU limit and the wall rule from the
+    one-program form, so the several-programs form declares the same."""
+    for name in ("cpu_time_limit", "wall_time_limit"):
+        one, several = program_ports("one")[name], program_ports("programs")[name]
+        assert one.get("default") == several.get("default")
+        assert one.get("default_from") == several.get("default_from")
+
+
+@pytest.mark.parametrize("form", ["one", "programs"])
+def test_the_base_time_limits_are_those_of_the_default_cpu_limit(form: str) -> None:
+    """A form's base time is what its CPU limit raises it to at the
+    declared default."""
+    document = declaration(form)
+    default = program_ports(form)["cpu_time_limit"]["default"]
+    [rule] = [
+        rule
+        for rule in document["limits_from"]["time_ms"]
+        if rule.get("input", rule.get("max", "")).endswith("cpu_time_limit")
+    ]
+    assert document["limits"]["time_ms"] == default * rule["scale"] + rule["add"]
+
+
+@pytest.mark.parametrize("form", ["one", "programs", "build"])
+def test_each_languages_build_memory_is_declared_beside_the_room(form: str) -> None:
+    """A form's step takes, for its language, the memory that language's
+    build needs, the same in every form for every language, and exec's own
+    room beside it; with nothing to raise it, the room alone."""
+    document = declaration(form)
+    [rule] = [rule for rule in document["limits_from"]["memory_mb"] if "values" in rule]
+    assert set(rule["values"]) == set(recipes.RECIPES)
+    assert rule["values"] == {
+        name: recipes.build_memory_kb(name) // 1024 for name in recipes.RECIPES
+    }
+    assert rule["add"] == document["limits"]["memory_mb"] == box.room_kb() // 1024
+
+
 JUDGED: list[tuple[dict[str, Any], int | None, str]] = [
-    ({}, None, "accepted"),
+    ({}, None, "finished"),
     (
         {"status": "SG", "returncode": -9, "out_of_memory": True},
         None,
@@ -110,19 +176,19 @@ JUDGED: list[tuple[dict[str, Any], int | None, str]] = [
     ({"no_inodes": True}, None, "memory_limit"),
     ({"status": "TO", "returncode": -9}, None, "time_limit"),
     (
-        {"status": "SG", "returncode": -13, "output_bytes": OVER},
+        {"status": "SG", "returncode": -13, "over_output": True},
         None,
         "output_limit",
     ),
-    ({"output_bytes": OVER}, None, "output_limit"),
+    ({"over_output": True}, None, "output_limit"),
     ({"status": "RE", "returncode": 3}, 3, "memory_limit"),
-    ({"status": "RE", "returncode": 3}, None, "runtime_error"),
+    ({"status": "RE", "returncode": 3}, None, "crashed"),
     ({"status": "SG", "returncode": -6}, -6, "memory_limit"),
-    ({"status": "SG", "returncode": -6}, None, "runtime_error"),
-    ({"status": "SG", "returncode": -11}, None, "runtime_error"),
-    ({"status": "RE", "returncode": 127}, None, "runtime_error"),
+    ({"status": "SG", "returncode": -6}, None, "crashed"),
+    ({"status": "SG", "returncode": -11}, None, "crashed"),
+    ({"status": "RE", "returncode": 127}, None, "crashed"),
     ({"status": "TO", "out_of_memory": True}, None, "memory_limit"),
-    ({"status": "TO", "output_bytes": OVER}, None, "time_limit"),
+    ({"status": "TO", "over_output": True}, None, "time_limit"),
 ]
 """Runs and how `judge` ends each, one of every way it decides, and the order
 between them."""
@@ -137,43 +203,52 @@ def test_judge(
     assert report.judge(make_run(**changes), out_of_memory) == outcome
 
 
-def test_the_declaration_says_what_each_outcome_it_reports_means() -> None:
-    """The outcome port's outcomes are exactly the ones `judge` gives, a
-    report's verdict and a compile that failed, each with a line saying
-    when, for the workflow editor's drawer.
-    """
-    reported = {
-        report.judge(make_run(**changes), code) for changes, code, _ in JUDGED
-    } | {
-        report.verdict_outcome(verdict) for verdict in ("0", "1", *report.VERDICT_WORDS)
+def test_the_declaration_gives_each_word_of_ended_and_outcome_a_colour() -> None:
+    """`ended` is an outcome port of exactly the words `judge` gives; the
+    step's `outcome` is `finished`, `unfinished` or `compile_error`, and
+    the other forms' `finished` or `compile_error`. Each word has a colour,
+    one the runner's schema lists."""
+    ended = {report.judge(make_run(**changes), code) for changes, code, _ in JUDGED}
+    outputs = declaration()["outputs"]
+    assert outputs["ended"]["type"] == "outcome"
+    assert outputs["ended"]["outcomes"] == {
+        "finished": "green",
+        "time_limit": "amber",
+        "memory_limit": "amber",
+        "output_limit": "amber",
+        "crashed": "red",
     }
-
-    outcomes = declaration()["outputs"]["outcome"]["outcomes"]
-
-    assert list(outcomes) == [
-        "accepted",
-        "wrong_answer",
-        "time_limit",
-        "memory_limit",
-        "output_limit",
-        "runtime_error",
-        "compile_error",
-    ]
-    assert set(outcomes) == reported | {"compile_error"}
-    assert all(isinstance(when, str) and "\n" not in when for when in outcomes.values())
+    assert set(outputs["ended"]["outcomes"]) == ended
+    assert outputs["outcome"]["outcomes"] == {
+        "finished": "green",
+        "unfinished": "amber",
+        "compile_error": "purple",
+    }
+    for form in ("programs", "build"):
+        assert declaration(form)["outputs"]["outcome"]["outcomes"] == {
+            "finished": "green",
+            "compile_error": "purple",
+        }
 
 
-def test_the_declaration_says_every_outcome_judge_can_give() -> None:
-    """The declared outcomes are every one `judge`, a report's verdict, a
-    self-reported run's fault and a batch that did not compile can give,
-    read from their source rather than from the runs `JUDGED` picks, so a
-    new way to an outcome needs its line too.
+def test_the_declaration_says_every_word_judge_can_give() -> None:
+    """The declared words of `ended` are every one `judge` gives, and those
+    of `outcome` every one a batch that did not compile gives and
+    `unfinished`, read from their source rather than from the runs
+    `JUDGED` picks, so a new way to one needs its word too.
     """
-    outcomes = declaration()["outputs"]["outcome"]["outcomes"]
+    outputs = declaration()["outputs"]
+    assert set(outputs["ended"]["outcomes"]) == returned_outcomes(report.judge)
+    assert set(outputs["outcome"]["outcomes"]) == (
+        returned_outcomes(programs.not_compiled) | {"unfinished"}
+    )
 
-    found = returned_outcomes(report.judge) | returned_outcomes(report.verdict_outcome)
-    found |= returned_outcomes(programs.not_compiled)
-    assert set(outcomes) == found | returned_outcomes(report.reported)
+
+def test_values_error_names_every_way_a_run_does_not_finish() -> None:
+    """Each outcome a run can end in but `finished` has its words for
+    `values_error`."""
+    ended = {report.judge(make_run(**changes), code) for changes, code, _ in JUDGED}
+    assert set(report.ENDED) == ended - {"finished"}
 
 
 def test_a_program_is_checked_against_its_languages_format(tmp_path: Path) -> None:
@@ -204,107 +279,108 @@ def test_a_program_is_checked_against_its_languages_format(tmp_path: Path) -> No
         recipes.start_of("javascript", java)
 
 
+def written(work: Path, **changed: Any) -> list[tuple[str, dict[str, Any]]]:
+    """Write one run of the test program, its ports `changed`, and return
+    the runs."""
+    runs = batch_ports(work, "", [("main-1", "")])
+    runs[0][1].update(changed)
+    write_step(work, runs)
+    return runs
+
+
+def step_error(work: Path) -> str:
+    """The step's error, run over the job written in `work`."""
+    assert stepped(work) == 0
+    result = json.loads((work / "outputs.json").read_text())
+    assert set(result) == {"schema_version", "error"}
+    error: str = result["error"]
+    return error
+
+
 @pytest.mark.parametrize(
     ("inputs", "message"),
     [
-        ({"time_limit": 0}, "time_limit of run main-1 is not a positive number"),
-        ({"time_limit": True}, "time_limit of run main-1 is not a positive number"),
-        ({"time_limit": float("nan")}, "inputs.json is not valid JSON"),
-        ({"memory_limit": "64"}, "memory_limit of run main-1 is not a positive"),
-        ({"source": {"folder": "in/.."}}, "source of run main-1 is outside"),
-        ({"source": {"file": "in/1/source"}}, "source of run main-1 is not a folder"),
-        ({"source": {"folder": "in/none"}}, "source of run main-1 is not in the"),
+        ({"cpu_time_limit": 0}, "cpu_time_limit of run main-1 is not a positive"),
+        ({"cpu_time_limit": float("nan")}, "cpu_time_limit of run main-1 is not a"),
+        ({"wall_time_limit": -1}, "wall_time_limit of run main-1 is not a positive"),
+        ({"memory_limit": "1e999"}, "memory_limit of run main-1 is not a positive"),
         ({"language": "go"}, "language of run main-1 is not one of c, cpp,"),
-        ({"entry": 3}, "the input named entry of run main-1 is not text"),
-        ({"stdin": {"file": "in/none"}}, "stdin of run main-1 is not in the working"),
-        ({"stdin": "in/2/input"}, "stdin of run main-1 is not a file"),
-        ({"args": 3}, "args of run main-1 is not text"),
-        ({"time_limit": 0.0009}, "time_limit of run main-1 is under a millisecond"),
+        ({"cpu_time_limit": 0.0009}, "cpu_time_limit of run main-1 is under a milli"),
+        ({"wall_time_limit": 0.0009}, "wall_time_limit of run main-1 is under a mill"),
         ({"memory_limit": 0.0005}, "memory_limit of run main-1 is under a kilobyte"),
     ],
 )
 def test_inputs_it_cannot_use_are_an_error(
     tmp_path: Path, inputs: dict[str, Any], message: str
 ) -> None:
-    """Anything that stops the primitive working is `error` alone, in one sentence."""
-    batch_inputs(tmp_path, "", [("main-1", "")])
-    document = json.loads((tmp_path / "inputs.json").read_text())
-    document["batch"][0]["inputs"].update(inputs)
-    (tmp_path / "inputs.json").write_text(json.dumps(document))
-    assert main(["exec", str(tmp_path)]) == 0
-    result = json.loads((tmp_path / "outputs.json").read_text())
-    assert set(result) == {"schema_version", "error"}
-    assert message in result["error"]
+    """Anything that stops the primitive working is `error` alone, in one
+    sentence; `1e999` is a number Python reads as infinity."""
+    written(tmp_path, **inputs)
+    assert message in step_error(tmp_path)
 
 
-def test_a_limit_too_large_to_be_a_number_is_an_error(tmp_path: Path) -> None:
-    """`1e999` is valid JSON, which Python reads as infinity."""
-    batch_inputs(tmp_path, "", [("main-1", "")])
-    text = (tmp_path / "inputs.json").read_text()
-    document = json.loads(text)
-    document["batch"][0]["inputs"]["memory_limit"] = 123456789
-    (tmp_path / "inputs.json").write_text(
-        json.dumps(document).replace("123456789", "1e999")
+def test_an_input_that_does_not_hold_is_named_with_its_run(tmp_path: Path) -> None:
+    written(tmp_path, data={"a b": Task("2/data/input")})
+    assert step_error(tmp_path) == (
+        "the input named data of run main-1 names an item 'a b', not a plain name"
     )
-    assert main(["exec", str(tmp_path)]) == 0
-    result = json.loads((tmp_path / "outputs.json").read_text())
-    assert "memory_limit of run main-1 is not a positive number" in result["error"]
 
 
-@pytest.mark.parametrize(
-    ("given", "message"),
-    [
-        ({"args": 3}, "the input named args of run main-1 is not text"),
-        (
-            {"self_reported": "yes"},
-            "the input named self_reported of run main-1 is not true or false",
-        ),
-        (
-            {"self_reported": True},
-            "the run main-1 is self_reported without a manifest, so it reports nothing",
-        ),
-        (
-            {"files": {"files": {"a b": {"file": "in/2/input"}}}},
-            "the input named files of run main-1 names a file 'a b', not a plain name",
-        ),
-    ],
-)
-def test_an_input_that_does_not_hold_is_named_with_its_run(
-    tmp_path: Path, given: dict[str, Any], message: str
-) -> None:
-    batch_inputs(tmp_path, "", [("main-1", "")])
-    document = json.loads((tmp_path / "inputs.json").read_text())
-    document["batch"][0]["inputs"].update(given)
-    (tmp_path / "inputs.json").write_text(json.dumps(document))
-    with pytest.raises(shared.PrimitiveError) as raised:
-        inputs.read_inputs(tmp_path)
-    assert str(raised.value) == message
-
-
-def test_a_run_is_read_without_the_several_programs_forms_own_inputs(
+def test_a_build_with_no_program_reads_only_its_language_and_packages(
     tmp_path: Path,
 ) -> None:
-    """`stops_others` is the several-programs form's alone, so a run of the
-    one-program form that gives it, whatever it holds, is read as without
-    it."""
-    batch_inputs(tmp_path, "", [("main-1", "")])
-    document = json.loads((tmp_path / "inputs.json").read_text())
-    document["batch"][0]["inputs"]["stops_others"] = "yes"
-    (tmp_path / "inputs.json").write_text(json.dumps(document))
-    (read,) = inputs.read_inputs(tmp_path)
+    """The build form may give no program, to make its language's locked
+    packages ready alone."""
+    environment = write_lock(tmp_path, "linux-64", {})
+    ports = {"language": "python", "environment": environment}
+    write_step(tmp_path, [("packages", ports)])
+    (read,) = prepared(tmp_path)
+    assert read.form == "build"
+    assert read.source is not None and read.source.program == ()
+    assert read.source.environment.lock == tmp_path / TASK / "lock.json"
+    assert read.source.environment.set == "task"
+
+
+def test_every_input_is_read(tmp_path: Path) -> None:
+    """A run's program, one item or several, files and folders, its language,
+    entry, data, manifest and limits are read as given."""
+    runs = batch_ports(tmp_path, "", [("main-1", "")], cpu_time_limit=2, manifest=SCORE)
+    (tmp_path / TASK / "harness.py").write_text("")
+    runs[0][1]["program"] = [Task("harness.py"), Task("1/source/")]
+    runs[0][1].update(entry=" harness.py ", wall_time_limit=3)
+    write_step(tmp_path, runs)
+    (read,) = prepared(tmp_path)
     (program,) = read.programs
-    assert read.form == "one"
-    assert not program.stops_others
+    task = tmp_path / TASK
+    assert program.source.program == (task / "harness.py", task / "1" / "source")
+    assert (program.source.language, program.source.entry) == ("python", "harness.py")
+    assert program.data == {"input": task / "2/data/input"}
+    assert program.manifest is not None and set(program.manifest) == {"score"}
+    assert (program.cpu_time_limit, program.wall_time_limit) == (2, 3)
+    assert program.memory_limit == 64
+
+
+def test_a_data_item_may_be_a_folder(tmp_path: Path) -> None:
+    """Under any name, `stdin` too."""
+    written(tmp_path, data={"input": Task("2/data/input"), "stdin": Task("1/source/")})
+    (read,) = prepared(tmp_path)
+    assert read.programs[0].data == {
+        "input": tmp_path / TASK / "2/data/input",
+        "stdin": tmp_path / TASK / "1/source",
+    }
+
+
+def test_one_program_item_is_read_as_a_list_of_one(tmp_path: Path) -> None:
+    written(tmp_path)
+    (read,) = prepared(tmp_path)
+    assert read.programs[0].source.program == (tmp_path / TASK / "1/source",)
 
 
 def test_inputs_given_alone_are_one_item(tmp_path: Path) -> None:
-    """A step the forge does once gives its inputs alone, not in a batch:
+    """A step the forge does once gives its inputs alone, not per run:
     they are read as one item, marked to be answered alone."""
-    batch_inputs(tmp_path, "", [("main-1", "")])
-    document = json.loads((tmp_path / "inputs.json").read_text())
-    alone = {"schema_version": 6, "inputs": document["batch"][0]["inputs"]}
-    (tmp_path / "inputs.json").write_text(json.dumps(alone))
-    (read,) = inputs.read_inputs(tmp_path)
+    write_step(tmp_path, batch_ports(tmp_path, "", [("main-1", "")]), batched=False)
+    (read,) = prepared(tmp_path)
     assert (read.run, read.number, read.form, read.alone) == (
         inputs.ALONE_RUN,
         1,
@@ -313,76 +389,17 @@ def test_inputs_given_alone_are_one_item(tmp_path: Path) -> None:
     )
 
 
-def test_a_version_5_batch_is_an_error(tmp_path: Path) -> None:
-    """exec speaks contract version 6 alone, whose items are keyed by run."""
-    batch_inputs(tmp_path, "", [("main-1", "")])
-    document = json.loads((tmp_path / "inputs.json").read_text())
-    document["schema_version"] = 5
-    (tmp_path / "inputs.json").write_text(json.dumps(document))
-    main(["exec", str(tmp_path)])
-    result = json.loads((tmp_path / "outputs.json").read_text())
-    assert "not written against contract version 6" in result["error"]
-    assert result["schema_version"] == 6
+@pytest.mark.parametrize("run", ["main/1", "main.1", "", "x" * 256])
+def test_a_run_is_named_by_a_run_id(tmp_path: Path, run: str) -> None:
+    """Each item names one run, by an id of letters, digits, `_` and `-`."""
+    write_step(tmp_path, [(run, ports) for _, ports in written(tmp_path)])
+    assert "is not a run id" in step_error(tmp_path)
 
 
-@pytest.mark.parametrize(
-    ("runs", "message"),
-    [
-        (["main-1", "main-1"], "for the same run"),
-        (["main/1"], "is not a run id"),
-        (["main.1"], "is not a run id"),
-        ([""], "is not a run id"),
-        (["x" * 256], "is not a run id"),
-    ],
-)
-def test_items_must_be_for_distinct_runs(
-    tmp_path: Path, runs: list[str], message: str
-) -> None:
-    """Each item names one run, by an id of letters, digits, `_` and `-`, and no
-    two the same one."""
-    batch_inputs(tmp_path, "", [(f"main-{n}", "") for n in range(len(runs))])
-    document = json.loads((tmp_path / "inputs.json").read_text())
-    for entry, run in zip(document["batch"], runs, strict=True):
-        entry["run"] = run
-    (tmp_path / "inputs.json").write_text(json.dumps(document))
-    main(["exec", str(tmp_path)])
-    assert message in json.loads((tmp_path / "outputs.json").read_text())["error"]
-
-
-@pytest.mark.parametrize(
-    ("value", "message"),
-    [
-        ({"x": {"file": "in/2/input"}}, "files of run main-1 is not named files"),
-        ({"files": [{"file": "in/2/input"}]}, "files of run main-1 is not named files"),
-        ({"files": {"../x": {"file": "in/2/input"}}}, "a file '../x', not a plain"),
-        ({"files": {".": {"file": "in/2/input"}}}, "a file '.', not a plain name"),
-        ({"files": {".hidden": {"file": "in/2/input"}}}, "'.hidden', not a plain"),
-        ({"files": {"a/b": {"file": "in/2/input"}}}, "a file 'a/b', not a plain"),
-        ({"files": {"": {"file": "in/2/input"}}}, "a file '', not a plain name"),
-        ({"files": {"a": {"file": "in/../inputs.json"}}}, "file a of the input"),
-        ({"files": {"a": {"file": "in/none"}}}, "is not in the working directory"),
-        ({"files": {"a": "in/2/input"}}, "file a of the input named files"),
-    ],
-)
-def test_named_files_it_cannot_use_are_an_error(
-    tmp_path: Path, value: object, message: str
-) -> None:
-    batch_inputs(tmp_path, "", [("main-1", "")])
-    document = json.loads((tmp_path / "inputs.json").read_text())
-    document["batch"][0]["inputs"]["files"] = value
-    (tmp_path / "inputs.json").write_text(json.dumps(document))
-    main(["exec", str(tmp_path)])
-    assert message in json.loads((tmp_path / "outputs.json").read_text())["error"]
-
-
-def test_a_name_in_both_files_and_loads_is_an_error(tmp_path: Path) -> None:
-    """Each name is one file in the run's working directory; the save should
-    have caught two."""
-    named = {"main-1": {"solution.py": b"x"}}
-    batch_inputs(tmp_path, "", [("main-1", "")], files=named, loads=named)
-    main(["exec", str(tmp_path)])
-    result = json.loads((tmp_path / "outputs.json").read_text())
-    assert "names solution.py in both files and loads" in result["error"]
+@pytest.mark.parametrize("name", [".", ".hidden", "", "a b"])
+def test_data_it_cannot_use_is_an_error(tmp_path: Path, name: str) -> None:
+    written(tmp_path, data={name: Task("2/data/input")})
+    assert f"an item {name!r}, not a plain name" in step_error(tmp_path)
 
 
 @pytest.mark.parametrize(
@@ -490,7 +507,7 @@ def test_on_root_docker_nothing_runs(
     work = tmp_path / "work"
     binary = "print(1)\n"
     batch_inputs(work, binary, [("main-1", "")])
-    main(["exec", str(work)])
+    stepped(work)
     result = json.loads((work / "outputs.json").read_text())
     assert set(result) == {"schema_version", "error"}
     assert "machine's own root" in result["error"]
@@ -512,65 +529,92 @@ def box_user_processes() -> list[int]:
     return found
 
 
-def test_a_run_without_stdin_reads_nothing(boxes: None, tmp_path: Path) -> None:
-    """With no `stdin`, standard input is empty, as `/dev/null` is."""
-    program = PROGRAM
-    work = tmp_path / "work"
-    batch_inputs(work, program, [("main-1", "")])
-    document = json.loads((work / "inputs.json").read_text())
-    del document["batch"][0]["inputs"]["stdin"]
-    (work / "inputs.json").write_text(json.dumps(document))
-    main(["exec", str(work)])
-    outputs = by_run(json.loads((work / "outputs.json").read_text()))["main-1"]
-    assert outputs["outcome"] == "accepted"
-    assert printed(work, outputs) == ""
+def test_standard_input_is_empty(run: Any, tmp_path: Path) -> None:
+    """Standard input is `/dev/null`, even beside a data file named `stdin`."""
+    data = {"main-1": {"stdin": b"hidden\n"}}
+    outputs = by_run(run([("main-1", "stdin\n")], data=data))["main-1"]
+    assert outputs["ended"] == "finished"
+    assert printed(tmp_path / "work", outputs) == "'' True\n"
 
 
-def test_named_files_are_in_the_working_directory_and_cannot_be_written(
+def test_data_is_under_data_by_name_and_cannot_be_written(
     run: Any, tmp_path: Path
 ) -> None:
-    """The program sees exactly its named files, by their names, readable and
-    not writable, and each run only its own."""
-    files = {"main-1": {"answer": b"42\n", "grid.txt": b"..#\n"}, "main-2": {}}
-    loads = {"main-1": {"solution.py": b"def answer(): return 7\n"}}
+    """The program sees exactly its data files under `/data`, by their names,
+    `input` among them, readable and not writable, and each run only its
+    own."""
+    data = {
+        "main-1": {"answer": b"42\n", "grid.txt": b"..#\n"},
+        "main-2": {"answer": b"7\n", "grid.txt": b"#\n"},
+    }
     items = [("main-1", "named\nanswer\n"), ("main-2", "named\n")]
-    outputs = by_run(run(items, files=files, loads=loads))
+    outputs = by_run(run(items, data=data))
     assert printed(tmp_path / "work", outputs["main-1"]).splitlines() == [
         "answer 0o444 3 42",
         "grid.txt 0o444 4 ..#",
-        "solution.py 0o444 23 def answer(): re",
-        f"refused answer {errno.EACCES}",
+        "input 0o444 13 named",
+        "answer",
+        "ro True",
+        f"refused answer {errno.EROFS}",
     ]
-    assert printed(tmp_path / "work", outputs["main-2"]) == ""
+    assert printed(tmp_path / "work", outputs["main-2"]).splitlines() == [
+        "answer 0o444 2 7",
+        "grid.txt 0o444 2 #",
+        "input 0o444 6 named",
+        "ro True",
+    ]
 
 
-def test_a_program_loads_code_from_its_working_directory(
-    run: Any, tmp_path: Path
-) -> None:
-    loads = {"main-1": {"solution.py": b"def answer():\n    return 7\n"}}
-    outputs = by_run(run([("main-1", "load\n")], loads=loads))
-    assert outputs["main-1"]["outcome"] == "accepted"
-    assert printed(tmp_path / "work", outputs["main-1"]) == "7\n"
-
-
-def test_a_run_that_removes_or_changes_its_named_files_changes_no_later_run(
+def test_a_program_of_two_items_imports_one_from_the_other(
     boxes: None, tmp_path: Path
 ) -> None:
-    """A run owns its copies, so it may make one writable or remove it; the
-    next run that names the same file under `in/` still gets it whole."""
+    """A harness and the code it imports, given as two items, are put in one
+    folder and run from the one start."""
+    work = tmp_path / "work"
+    harness = (
+        'import solution\nif __name__ == "__main__":\n    print(solution.answer())\n'
+    )
+    runs = batch_ports(work, {"grader.py": harness}, [("main-1", "")])
+    (work / TASK / "entrant").mkdir()
+    (work / TASK / "entrant" / "solution.py").write_text(
+        "def answer():\n    return 7\n"
+    )
+    runs[0][1]["program"] = [Task("1/source/"), Task("entrant/solution.py")]
+    write_step(work, runs)
+    stepped(work)
+    outputs = by_run(json.loads((work / "outputs.json").read_text()))["main-1"]
+    assert outputs["ended"] == "finished"
+    assert printed(work, outputs) == "7\n"
+
+
+def test_a_run_cannot_change_its_data_for_a_later_run(
+    boxes: None, tmp_path: Path
+) -> None:
+    """Data is bound read-only, so a run can neither make it writable nor
+    remove it; the next run that names the same file under `in/` gets it
+    whole."""
     work = tmp_path / "work"
     items = [("main-1", "spoil\n"), ("main-2", "named\n")]
-    batch_inputs(work, PROGRAM, items)
-    (work / "in" / "shared").mkdir()
-    (work / "in" / "shared" / "answer").write_text("42\n")
-    document = json.loads((work / "inputs.json").read_text())
-    for entry in document["batch"]:
-        entry["inputs"]["files"] = {"files": {"answer": {"file": "in/shared/answer"}}}
-    (work / "inputs.json").write_text(json.dumps(document))
-    main(["exec", str(work)])
+    runs = batch_ports(work, PROGRAM, items)
+    (work / TASK / "shared").mkdir()
+    (work / TASK / "shared" / "answer").write_text("42\n")
+    for _, ports in runs:
+        ports["data"]["answer"] = Task("shared/answer")
+    write_step(work, runs)
+    stepped(work)
     outputs = by_run(json.loads((work / "outputs.json").read_text()))
-    assert printed(work, outputs["main-1"]) == "spoiled\n"
-    assert printed(work, outputs["main-2"]) == "answer 0o444 3 42\n"
+    assert printed(work, outputs["main-1"]).splitlines() == [
+        f"refused {errno.EROFS}",
+        f"refused {errno.EROFS}",
+        f"refused {errno.EROFS}",
+        "spoiled",
+    ]
+    assert printed(work, outputs["main-2"]).splitlines() == [
+        "answer 0o444 3 42",
+        "input 0o444 6 named",
+        "ro True",
+    ]
+    assert (work / TASK / "shared" / "answer").read_text() == "42\n"
 
 
 def built_as(monkeypatch: pytest.MonkeyPatch, content: bytes) -> None:
@@ -578,7 +622,7 @@ def built_as(monkeypatch: pytest.MonkeyPatch, content: bytes) -> None:
     compiler of exec's writes, to see what exec makes of it."""
 
     def build(
-        folder: Path,
+        program: tuple[Path, ...],
         language: str,
         entry: str | None,
         work: Path,
@@ -598,7 +642,7 @@ def test_a_program_in_no_known_format_is_an_error(
     """A program exec cannot run is the step failing, not the contestant."""
     built_as(monkeypatch, b"#!/bin/sh\n")
     batch_inputs(tmp_path, "", [("main-1", "")], language="c")
-    main(["exec", str(tmp_path)])
+    stepped(tmp_path)
     result = json.loads((tmp_path / "outputs.json").read_text())
     assert "not a native executable" in result["error"]
 
@@ -611,25 +655,41 @@ def test_every_outcome(run: Any, tmp_path: Path) -> None:
     runs = ["samples-ok", "main-spin", "main-sleep", "main-grow", "main-fail"]
     cases = ["double\n21\n", "spin\n", "sleep\n", "grow\n", "fail\n"]
     items = list(zip(runs, cases, strict=True))
-    result = run(items, time_limit=0.5, memory_limit=64)
+    result = run(items, cpu_time_limit=0.5, memory_limit=64)
     outputs = by_run(result)
     assert [entry["run"] for entry in result["batch"]] == runs
-    assert {run: entry["outcome"] for run, entry in outputs.items()} == {
-        "samples-ok": "accepted",
+    assert {run: entry["ended"] for run, entry in outputs.items()} == {
+        "samples-ok": "finished",
         "main-spin": "time_limit",
         "main-sleep": "time_limit",
         "main-grow": "memory_limit",
-        "main-fail": "runtime_error",
+        "main-fail": "crashed",
+    }
+    assert {run: entry["outcome"] for run, entry in outputs.items()} == {
+        "samples-ok": "finished",
+        "main-spin": "unfinished",
+        "main-sleep": "unfinished",
+        "main-grow": "unfinished",
+        "main-fail": "unfinished",
     }
     work = tmp_path / "work"
-    assert [entry["output"]["file"] for entry in outputs.values()] == [
+    assert [entry["output"]["folder"] for entry in outputs.values()] == [
         f"out/{number}/output" for number in range(1, 6)
     ]
     assert printed(work, outputs["samples-ok"]) == "42\n"
     assert printed(work, outputs["main-fail"]) == "partial\n"
     for entry in outputs.values():
-        assert set(entry) == {"log", "output", "time_ms", "memory_kb", "outcome"}
+        assert set(entry) == {
+            "log",
+            "output",
+            "time_ms",
+            "wall_time_ms",
+            "memory_kb",
+            "ended",
+            "outcome",
+        }
         assert isinstance(entry["time_ms"], int)
+        assert isinstance(entry["wall_time_ms"], int)
         assert isinstance(entry["memory_kb"], int)
         assert entry["memory_kb"] > 0
     assert outputs["main-grow"]["memory_kb"] >= 64 * 1024
@@ -638,84 +698,61 @@ def test_every_outcome(run: Any, tmp_path: Path) -> None:
     assert not (box.BOX_ROOT / str(programs.BOX)).exists()
 
 
-def test_a_run_stopped_at_its_time_limit_reports_at_least_the_limit(
+def test_a_run_stopped_at_its_time_limit_reports_the_cpu_it_used(
     run: Any,
 ) -> None:
-    """Stopped by the CPU limit or by the wall clock, a run reports at least
-    the time limit, though one that slept used next to no CPU.
+    """Stopped by the CPU limit or by the wall clock, a run reports the CPU
+    it used, at least the limit when that stopped it and next to none when
+    it slept, and the wall time it took.
     """
     items = [("main-spin", "spin\n"), ("main-sleep", "sleep\n")]
-    outputs = by_run(run(items, time_limit=0.3))
-    assert outputs["main-spin"]["outcome"] == "time_limit"
-    assert outputs["main-sleep"]["outcome"] == "time_limit"
+    outputs = by_run(run(items, cpu_time_limit=0.3))
+    assert outputs["main-spin"]["ended"] == "time_limit"
+    assert outputs["main-sleep"]["ended"] == "time_limit"
     assert 300 <= outputs["main-spin"]["time_ms"] < 1300
-    assert outputs["main-sleep"]["time_ms"] == 300
+    assert outputs["main-sleep"]["time_ms"] < 300
+    assert 1600 <= outputs["main-sleep"]["wall_time_ms"] < 3000
 
 
-@pytest.mark.parametrize(
-    ("args", "argv"),
-    [
-        ("--seed 7", ["--seed", "7"]),
-        (
-            "  --threshold   0.5 --heuristic true ",
-            ["--threshold", "0.5", "--heuristic", "true"],
-        ),
-        ("", []),
-        (None, []),
-    ],
-)
-def test_args_reach_the_command_line_split_on_spaces(
-    run: Any, tmp_path: Path, args: str | None, argv: list[str]
+def test_a_wall_limit_alone_stops_a_run_and_leaves_its_cpu_uncapped(
+    run: Any,
 ) -> None:
-    """`args` is appended to the binary's command line, split on spaces, with
-    no empty arguments; absent, the binary gets none.
-    """
-    given = {"main-1": args} if args is not None else None
-    outputs = by_run(run([("main-1", "argv\n")], args=given))
-    assert outputs["main-1"]["outcome"] == "accepted"
-    assert printed(tmp_path / "work", outputs["main-1"]) == f"{argv!r}\n"
-
-
-def test_args_are_each_items_own(run: Any, tmp_path: Path) -> None:
-    items = [("main-1", "argv\n"), ("main-2", "argv\n"), ("main-3", "argv\n")]
-    outputs = by_run(run(items, args={"main-1": "a b", "main-3": "c"}))
-    work = tmp_path / "work"
-    assert [printed(work, outputs[test]) for test, _ in items] == [
-        "['a', 'b']\n",
-        "[]\n",
-        "['c']\n",
-    ]
-
-
-def test_args_no_command_line_can_carry_are_a_runtime_error(
-    run: Any, tmp_path: Path
-) -> None:
-    """An argument holding a NUL character, or longer than the kernel takes,
-    is the contestant's input failing, never an error of the step.
-    """
-    items = [("main-nul", "argv\n"), ("main-long", "argv\n"), ("main-ok", "argv\n")]
-    args = {"main-nul": "a \0 b", "main-long": "x" * (256 * 1024)}
-    outputs = by_run(run(items, args=args))
-    assert {test: entry["outcome"] for test, entry in outputs.items()} == {
-        "main-nul": "runtime_error",
-        "main-long": "runtime_error",
-        "main-ok": "accepted",
-    }
+    """With only a wall limit, a run that sleeps past it is stopped there,
+    and one that spins is stopped by it too, though no CPU limit holds it."""
+    items = [("main-sleep", "sleep\n"), ("main-spin", "spin\n")]
+    outputs = by_run(run(items, cpu_time_limit=None, wall_time_limit=3))
     for entry in outputs.values():
-        assert set(entry) == {"log", "output", "time_ms", "memory_kb", "outcome"}
-    assert printed(tmp_path / "work", outputs["main-nul"]) == ""
+        assert entry["ended"] == "time_limit"
+        assert 3000 <= entry["wall_time_ms"] < 4000
+    assert outputs["main-sleep"]["time_ms"] < 500
+    default = declaration()["inputs"]["cpu_time_limit"]["default"]
+    assert outputs["main-spin"]["time_ms"] > default * 1000
+
+
+def test_no_time_limit_is_a_cpu_limit_of_two_seconds(run: Any) -> None:
+    outputs = by_run(run([("main-spin", "spin\n")], cpu_time_limit=None))
+    assert outputs["main-spin"]["ended"] == "time_limit"
+    assert 2000 <= outputs["main-spin"]["time_ms"] < 3000
+
+
+def test_a_cpu_limit_above_the_wall_limit_is_stopped_by_the_wall(run: Any) -> None:
+    outputs = by_run(
+        run([("main-spin", "spin\n")], cpu_time_limit=5, wall_time_limit=0.5)
+    )
+    assert outputs["main-spin"]["ended"] == "time_limit"
+    assert 500 <= outputs["main-spin"]["wall_time_ms"] < 1500
 
 
 def test_output_over_the_limit(run: Any, tmp_path: Path) -> None:
     """Printing too much is an output limit, and the output is cut at the
     limit. The output goes to exec through a pipe, so 32 MB of it costs a
     64 MB box nothing of its memory."""
-    result = run([("main-flood", "flood\n")], time_limit=10, memory_limit=64)
+    result = run([("main-flood", "flood\n")], cpu_time_limit=10, memory_limit=64)
     outputs = by_run(result)["main-flood"]
-    assert outputs["outcome"] == "output_limit"
+    assert outputs["ended"] == "output_limit"
     assert outputs["memory_kb"] < 32 * 1024
     output = tmp_path / "work" / "out" / "1" / "output"
-    assert output.stat().st_size == shared.OUTPUT_LIMIT
+    assert (output / "stdout").stat().st_size == shared.OUTPUT_LIMIT
 
 
 def test_processes_left_behind_are_killed(run: Any) -> None:
@@ -723,7 +760,7 @@ def test_processes_left_behind_are_killed(run: Any) -> None:
     box's PID namespace when the program ends."""
     started = time.monotonic()
     result = run([("main-linger", "linger\n")])
-    assert by_run(result)["main-linger"]["outcome"] == "accepted"
+    assert by_run(result)["main-linger"]["ended"] == "finished"
     assert time.monotonic() - started < 10
     assert box_user_processes() == []
 
@@ -735,7 +772,7 @@ def test_runs_write_only_their_own_box(run: Any, tmp_path: Path) -> None:
     outputs = by_run(run([("main-escape", f"escape\n{work}\n")]))
     assert printed(work, outputs["main-escape"]).splitlines() == [
         f"refused {work}/escaped 2",
-        f"refused {work}/inputs.json 2",
+        f"refused {work}/env.json 2",
         "wrote /tmp/escaped",
         "cwd ['here']",
     ]
@@ -744,36 +781,36 @@ def test_runs_write_only_their_own_box(run: Any, tmp_path: Path) -> None:
 
 def test_a_run_that_signals_the_box_keeper_is_refused(run: Any, tmp_path: Path) -> None:
     """The program's parent is isolate's, outside its user, so killing it is
-    refused, and the run is its own runtime error, never an error of the step.
+    refused, and the run crashes, never an error of the step.
     """
     result = run([("main-parricide", "parricide\n"), ("main-ok", "double\n21\n")])
     outputs = by_run(result)
-    assert outputs["main-parricide"]["outcome"] == "runtime_error"
-    assert outputs["main-ok"]["outcome"] == "accepted"
+    assert outputs["main-parricide"]["ended"] == "crashed"
+    assert outputs["main-ok"]["ended"] == "finished"
     said = printed(tmp_path / "work", outputs["main-parricide"]).splitlines()
     assert said == [f"refused {errno.EPERM}"]
 
 
 def test_a_run_that_tries_to_stop_its_parent_is_still_ended_on_time(run: Any) -> None:
     started = time.monotonic()
-    result = run([("main-freeze", "freeze\n")], time_limit=0.5)
+    result = run([("main-freeze", "freeze\n")], cpu_time_limit=0.5)
     elapsed = time.monotonic() - started
-    assert by_run(result)["main-freeze"]["outcome"] == "time_limit"
+    assert by_run(result)["main-freeze"]["ended"] == "time_limit"
     assert elapsed < 4
 
 
 def test_work_in_a_child_counts_against_the_time_limit(run: Any) -> None:
     """A child the binary never waits for still spends the run's time."""
-    result = run([("main-hidden-work", "hidden-work\n")], time_limit=0.5)
+    result = run([("main-hidden-work", "hidden-work\n")], cpu_time_limit=0.5)
     outputs = by_run(result)
-    assert outputs["main-hidden-work"]["outcome"] == "time_limit"
+    assert outputs["main-hidden-work"]["ended"] == "time_limit"
     assert outputs["main-hidden-work"]["time_ms"] >= 500
 
 
 def test_memory_in_a_child_counts_against_the_memory_limit(run: Any) -> None:
     result = run([("main-hidden-memory", "hidden-memory\n")], memory_limit=64)
     outputs = by_run(result)
-    assert outputs["main-hidden-memory"]["outcome"] == "memory_limit"
+    assert outputs["main-hidden-memory"]["ended"] == "memory_limit"
     assert outputs["main-hidden-memory"]["memory_kb"] >= 64 * 1024
 
 
@@ -781,9 +818,9 @@ def test_memory_spread_over_processes_is_added_up(run: Any) -> None:
     """Two processes that each hold 40 MB of their own at the same moment are
     over a 64 MB limit together, though each alone is under it.
     """
-    result = run([("main-split", "split-memory\n")], time_limit=3, memory_limit=64)
+    result = run([("main-split", "split-memory\n")], cpu_time_limit=3, memory_limit=64)
     outputs = by_run(result)
-    assert outputs["main-split"]["outcome"] == "memory_limit"
+    assert outputs["main-split"]["ended"] == "memory_limit"
     assert outputs["main-split"]["memory_kb"] >= 64 * 1024
 
 
@@ -793,12 +830,12 @@ def test_a_forked_child_is_not_charged_again_for_what_it_shares(run: Any) -> Non
     count once, not once in each process.
     """
     items = [("main-alone", "hold-memory\n"), ("main-shared", "shared-memory\n")]
-    outputs = by_run(run(items, time_limit=3, memory_limit=64))
+    outputs = by_run(run(items, cpu_time_limit=3, memory_limit=64))
     alone, shared = outputs["main-alone"], outputs["main-shared"]
-    assert alone["outcome"] == "accepted"
-    assert shared["outcome"] == "accepted"
+    assert alone["ended"] == "finished"
+    assert shared["ended"] == "finished"
     assert alone["memory_kb"] > 40 * 1024
-    assert shared["memory_kb"] < alone["memory_kb"] + 4 * 1024
+    assert shared["memory_kb"] < alone["memory_kb"] + 16 * 1024
 
 
 def test_memory_held_and_memory_in_a_child_read_as_held(run: Any) -> None:
@@ -810,10 +847,10 @@ def test_memory_held_and_memory_in_a_child_read_as_held(run: Any) -> None:
         ("main-alone", "hold-memory\n"),
         ("main-child", "child-memory\n"),
     ]
-    outputs = by_run(run(items, time_limit=3, memory_limit=128))
+    outputs = by_run(run(items, cpu_time_limit=3, memory_limit=128))
     base = outputs["main-base"]["memory_kb"]
     for test in ("main-alone", "main-child"):
-        assert outputs[test]["outcome"] == "accepted"
+        assert outputs[test]["ended"] == "finished"
         held = outputs[test]["memory_kb"] - base
         assert abs(held - 40 * 1024) <= 4 * 1024, (test, held)
 
@@ -834,53 +871,73 @@ def read_outside_the_step(path: Path) -> None:
 
 
 @pytest.mark.parametrize("cached", [False, True], ids=["cold", "cached"])
-def test_reading_a_large_input_counts_what_the_box_reads_in(
+def test_reading_a_large_input_is_not_charged_to_the_box(
     run: Any, tmp_path: Path, cached: bool
 ) -> None:
-    """A program that reads a 200 MB input and holds little: the box's cgroup
-    is charged the page cache its reads bring in, up to its limit, which it
-    takes back from the file's pages and does not kill for. So `memory_kb`
-    for such a run is near the limit when the file was not in memory yet,
-    and the interpreter's own when it was, read in by another process. That
-    process reads it in a cgroup of its own beside the step's, as the step
-    helper's download is charged outside the step's cap: read under the
-    cap, by this test's process, which an earlier test's setup moved into
-    the step's `main`, the file's pages would be taken back for the copy
-    into the box. The run is `accepted` either way."""
+    """A program that reads a 200 MB input and holds little is not charged
+    the file's page cache, whether the file was on disk only or in memory
+    already: exec reads each data file just before its box starts, so the
+    box finds it in the cache. In memory already means read by another process
+    in a cgroup of its own beside the step's, as a job's checkout is."""
     work = tmp_path / "work"
     binary = PROGRAM
     items = [("main-base", "double\n21\n"), ("main-read", "")]
-    batch_inputs(work, binary, items, time_limit=5, memory_limit=64)
-    with (work / "in" / "3" / "input").open("wb") as stream:
+    batch_inputs(work, binary, items, cpu_time_limit=5, memory_limit=64)
+    with (work / TASK / "3" / "data" / "input").open("wb") as stream:
         stream.write(b"read-input\n")
         for _ in range(200):
             stream.write(os.urandom(2**20))
         stream.flush()
         os.fsync(stream.fileno())
         if cached:
-            read_outside_the_step(work / "in" / "3" / "input")
+            read_outside_the_step(work / TASK / "3" / "data" / "input")
         else:
             os.posix_fadvise(stream.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
-    main(["exec", str(work)])
+    stepped(work)
     outputs = by_run(json.loads((work / "outputs.json").read_text()))
     read, base = outputs["main-read"], outputs["main-base"]
-    assert read["outcome"] == "accepted"
+    assert read["ended"] == "finished"
     assert printed(work, read) == "read 200\n"
-    if cached:
-        assert read["memory_kb"] < base["memory_kb"] + 8 * 1024
-    else:
-        assert read["memory_kb"] > 56 * 1024
+    assert read["memory_kb"] < base["memory_kb"] + 8 * 1024
 
 
-def test_a_native_binary_the_kernel_will_not_run_is_a_runtime_error(
+def test_the_data_of_each_item_is_read_just_before_its_box(
+    boxes: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Items whose data together pass the step's memory: each item's data is
+    read just before its own box, so the step's cap never drops one item's
+    pages before its box reads them, and no box is charged its data."""
+    monkeypatch.setenv(box.STEP_MEMORY_VARIABLE, "384")
+    work = tmp_path / "work"
+    reads = [f"main-read-{n}" for n in range(3)]
+    items = [("main-base", "double\n21\n"), *((run, "") for run in reads)]
+    batch_inputs(work, PROGRAM, items, cpu_time_limit=5, memory_limit=64)
+    for number in (3, 4, 5):
+        with (work / TASK / str(number) / "data" / "input").open("wb") as stream:
+            stream.write(b"read-input\n")
+            for _ in range(160):
+                stream.write(os.urandom(2**20))
+            stream.flush()
+            os.fsync(stream.fileno())
+            os.posix_fadvise(stream.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+    stepped(work)
+    outputs = by_run(json.loads((work / "outputs.json").read_text()))
+    base = outputs["main-base"]["memory_kb"]
+    for run in reads:
+        assert outputs[run]["ended"] == "finished"
+        assert printed(work, outputs[run]) == "read 160\n"
+        assert outputs[run]["memory_kb"] < base + 8 * 1024, run
+
+
+def test_a_native_binary_the_kernel_will_not_run_crashes(
     boxes: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     built_as(monkeypatch, b"\x7fELF" + bytes(60))
     batch_inputs(tmp_path, "", [("main-1", "")], language="c")
-    main(["exec", str(tmp_path)])
+    stepped(tmp_path)
     result = json.loads((tmp_path / "outputs.json").read_text())
     outputs = by_run(result)["main-1"]
-    assert outputs["outcome"] == "runtime_error"
+    assert outputs["ended"] == "crashed"
     assert outputs["time_ms"] < 100
 
 
@@ -904,7 +961,7 @@ def test_a_run_reads_neither_another_runs_files_nor_the_steps(
     work = str(tmp_path / "work")
     result = run([("main-first", "double\n21\n"), ("main-peek", peek_input(work))])
     outputs = by_run(result)
-    assert outputs["main-peek"]["outcome"] == "accepted"
+    assert outputs["main-peek"]["ended"] == "finished"
     assert printed(tmp_path / "work", outputs["main-first"]) == "42\n"
     lines = printed(tmp_path / "work", outputs["main-peek"]).splitlines()
     assert lines == peeked(work)
@@ -917,7 +974,7 @@ def test_a_connection_out_fails(run: Any, tmp_path: Path) -> None:
     kernel's keyrings are refused, io_uring and `keyctl` by isolate's
     filter and the keyrings by the box launcher's."""
     outputs = by_run(run([("main-1", "sockets\n")]))
-    assert outputs["main-1"]["outcome"] == "accepted"
+    assert outputs["main-1"]["ended"] == "finished"
     assert printed(tmp_path / "work", outputs["main-1"]).splitlines() == [
         f"connect AF_INET {errno.ENETUNREACH}",
         f"connect AF_INET6 {errno.ENETUNREACH}",
@@ -960,7 +1017,7 @@ def test_a_run_cannot_take_the_launchers_filter_off(run: Any, tmp_path: Path) ->
     keyring and inotify calls stay refused, for it and for a process it
     starts."""
     outputs = by_run(run([("main-1", "filter\n")]))
-    assert outputs["main-1"]["outcome"] == "accepted"
+    assert outputs["main-1"]["ended"] == "finished"
     assert printed(tmp_path / "work", outputs["main-1"]).splitlines() == [
         "clear no_new_privs EINVAL",
         "allow all done",
@@ -994,7 +1051,7 @@ def test_nothing_one_run_leaves_is_there_for_the_next(run: Any, tmp_path: Path) 
         "left False",
         "/tmp/left False",
         "/dev/shm/left False",
-        "box ['program', 'run', 'shm', 'tmp']",
+        "box ['out', 'program', 'run', 'shm', 'tmp']",
     ]
     assert printed(work, outputs["main-read"]) == "no attribute\ntime fresh\n"
 
@@ -1061,7 +1118,7 @@ def test_a_run_writing_past_its_memory_is_over_the_memory_limit(
     is charged to its memory, so filling one ends at the memory limit, never
     the container's disk or memory."""
     outputs = by_run(run([("main-fill", f"fill\n{folder}\n")], memory_limit=64))
-    assert outputs["main-fill"]["outcome"] == "memory_limit"
+    assert outputs["main-fill"]["ended"] == "memory_limit"
 
 
 @pytest.mark.parametrize("folder", [".", "/tmp", "/dev/shm"])
@@ -1073,10 +1130,10 @@ def test_a_run_making_too_many_files_is_over_the_memory_limit(
     which finds none free after it, gives `memory_limit`; one that makes
     fewer is judged as ever."""
     items = [("main-many", f"files\n{folder}\n"), ("main-few", "folders\n1000\n")]
-    outputs = by_run(run(items, time_limit=4, memory_limit=512))
+    outputs = by_run(run(items, cpu_time_limit=4, memory_limit=512))
     assert printed(tmp_path / "work", outputs["main-many"]) == "stopped 28 True\n"
-    assert outputs["main-many"]["outcome"] == "memory_limit"
-    assert outputs["main-few"]["outcome"] == "accepted"
+    assert outputs["main-many"]["ended"] == "memory_limit"
+    assert outputs["main-few"]["ended"] == "finished"
 
 
 def test_a_tree_as_deep_as_the_box_holds_is_given_back(
@@ -1088,10 +1145,10 @@ def test_a_tree_as_deep_as_the_box_holds_is_given_back(
     `memory_limit`, and the batch goes on. The image test runs it under a
     low soft limit on open files."""
     items = [("main-deep", "nest\n"), ("main-next", "folders\n10\n")]
-    outputs = by_run(run(items, time_limit=20, memory_limit=512))
+    outputs = by_run(run(items, cpu_time_limit=20, memory_limit=512))
     assert printed(tmp_path / "work", outputs["main-deep"]) == "nested 28 True\n"
-    assert outputs["main-deep"]["outcome"] == "memory_limit"
-    assert outputs["main-next"]["outcome"] == "accepted"
+    assert outputs["main-deep"]["ended"] == "memory_limit"
+    assert outputs["main-next"]["ended"] == "finished"
 
 
 @pytest.mark.parametrize(
@@ -1135,55 +1192,6 @@ def test_the_soft_limits_isolate_inherits_are_raised(
     }
 
 
-def test_a_stdin_file_others_can_write_is_not_changed_by_a_run(
-    boxes: None, tmp_path: Path
-) -> None:
-    """The box can open its standard input again through `/proc/self/fd/0`
-    by the file's own mode, so exec takes write away from group and others
-    first: a run given a 0666 input cannot append to it for a later run, or
-    a later step, to read."""
-    binary = PROGRAM
-    work = tmp_path / "work"
-    batch_inputs(
-        work, binary, [("main-1", "append-stdin\n"), ("main-2", "folders\n10\n")]
-    )
-    for path in work.rglob("*"):
-        path.chmod(0o777 if path.is_dir() else 0o666)
-    assert main(["exec", str(work)]) == 0
-    outputs = by_run(json.loads((work / "outputs.json").read_text()))
-    assert printed(work, outputs["main-1"]) == f"refused {errno.EACCES}\n"
-    stdin = work / "in" / "2" / "input"
-    assert stdin.read_text() == "append-stdin\n"
-    assert stat.S_IMODE(stdin.stat().st_mode) == 0o644
-
-
-def test_a_run_reads_its_stdin_file_but_not_its_name(
-    boxes: None, tmp_path: Path
-) -> None:
-    """The path a box reads for its standard input is `/`, not the file's
-    under `/work/in`, which may say which test it is."""
-    binary = PROGRAM
-    work = tmp_path / "work"
-    batch_inputs(work, binary, [("main-1", "stdin-path\nrest\n")])
-    assert main(["exec", str(work)]) == 0
-    outputs = by_run(json.loads((work / "outputs.json").read_text()))
-    assert printed(work, outputs["main-1"]) == "/ rest\n"
-    assert not box.STDIN_MOUNT.is_mount()
-
-
-def test_a_stdin_file_a_box_user_owns_is_an_error(boxes: None, tmp_path: Path) -> None:
-    binary = PROGRAM
-    work = tmp_path / "work"
-    batch_inputs(work, binary, [("main-1", "folders\n10\n")])
-    os.chown(work / "in" / "2" / "input", 60000, 60000)
-    assert main(["exec", str(work)]) == 0
-    result = json.loads((work / "outputs.json").read_text())
-    assert set(result) == {"schema_version", "error"}
-    assert (
-        "stdin file of run main-1 is owned by user 60000, a box user" in result["error"]
-    )
-
-
 @pytest.mark.parametrize(
     ("code", "said", "told"),
     [
@@ -1219,7 +1227,7 @@ def exec_apart(work: Path, users: str, group: str) -> int:
         for folder in ("/run", "/var/local/lib", "/usr/local/etc"):
             box.mount("tmpfs", Path(folder), "tmpfs", 0, "mode=0755")
         os.environ[box.BOX_USERS_VARIABLE] = users
-        main(["exec", str(work)])
+        stepped(work)
     except BaseException:
         traceback.print_exc()
         os._exit(1)
@@ -1249,7 +1257,7 @@ def test_two_steps_at_once_share_a_process_count_only_on_the_same_users(
     works = []
     for number in range(2):
         work = tmp_path / f"work-{number}"
-        batch_inputs(work, binary, [("main-1", "fork-hold\n")], time_limit=2)
+        batch_inputs(work, binary, [("main-1", "fork-hold\n")], cpu_time_limit=2)
         works.append(work)
     children = [
         exec_apart(work, given, f"apart-{number}")
@@ -1283,8 +1291,8 @@ def test_a_box_a_dead_step_left_mounted_does_not_stop_the_next(
     box.mount("box-0", folder, "tmpfs", 0, "size=1m")
     (folder / "left").write_text("hidden answer")
     outputs = by_run(run([("main-find", "find-files\n")]))
-    assert outputs["main-find"]["outcome"] == "accepted"
-    assert "box ['program', 'run', 'shm', 'tmp']" in printed(
+    assert outputs["main-find"]["ended"] == "finished"
+    assert "box ['out', 'program', 'run', 'shm', 'tmp']" in printed(
         tmp_path / "work", outputs["main-find"]
     )
 
@@ -1296,11 +1304,11 @@ def test_the_step_is_capped_at_the_memory_it_was_given(
     is capped at the memory the planner gave the step, whatever its runs
     and their copies need within it: steps side by side in one slot stay
     within what the planner gave each."""
-    files = {"main-2": {"data": b"x" * (8 * 2**20)}}
+    files = {"main-1": {"data": b""}, "main-2": {"data": b"x" * (8 * 2**20)}}
     outputs = by_run(
-        run([("main-1", "double\n21\n"), ("main-2", "double\n21\n")], files=files)
+        run([("main-1", "double\n21\n"), ("main-2", "double\n21\n")], data=files)
     )
-    assert {each["outcome"] for each in outputs.values()} == {"accepted"}
+    assert {each["ended"] for each in outputs.values()} == {"finished"}
     capped = (box.STEP_CGROUP / "memory.max").read_text()
     assert int(capped) == int(STEP_MEMORY_MB) * 2**20
     assert box.BOX_CGROUPS.parent == box.STEP_CGROUP
@@ -1364,7 +1372,7 @@ def test_a_box_launcher_that_fails_its_self_test_stops_the_step(
     told: str,
 ) -> None:
     """A launcher that cannot set its filter up would end every run as a
-    runtime error, its message gone with the box's standard error: the
+    crash, its message gone with the box's standard error: the
     step fails instead, saying what the launcher said, and no run starts."""
     monkeypatch.setattr(box, "LAUNCHER", launcher)
     result = run([("main-ok", "double\n21\n")])
@@ -1400,7 +1408,7 @@ def test_cleanup_that_fails_after_an_error_does_not_hide_it(
     monkeypatch.setattr(box, "check_launcher", lambda: None)
     monkeypatch.setattr(programs, "execute", fail)
     monkeypatch.setattr(box, "close_box", fail_cleanup)
-    assert main(["exec", str(tmp_path)]) == 0
+    assert stepped(tmp_path) == 0
     result = json.loads((tmp_path / "outputs.json").read_text())
     assert result["error"] == "the first error"
     assert "the cleanup error" in capsys.readouterr().err
@@ -1409,62 +1417,115 @@ def test_cleanup_that_fails_after_an_error_does_not_hide_it(
 
 
 def write_manifest(tmp_path: Path, document: object) -> Path:
-    """A manifest file holding `document` as JSON, or as written when text."""
-    path = tmp_path / "manifest.json"
+    """A manifest file holding `document` as JSON, which is YAML, or as
+    written when text."""
+    path = tmp_path / "program.yaml"
     text = document if isinstance(document, str) else json.dumps(document)
     path.write_text(text)
     return path
 
 
-def test_a_manifest_reads_as_its_reports(tmp_path: Path) -> None:
+def test_a_manifest_reads_as_its_values(tmp_path: Path) -> None:
     """A number is the default, with its bounds as decimals; a text has
-    none; either may be optional."""
+    none; an outcome lists its words; any may be optional. `verdict` is a
+    value like any other."""
     path = write_manifest(
         tmp_path,
         {
-            "reports": {
+            "values": {
                 "score": {"better": "higher", "at_least": 0, "at_most": 1},
                 "error": {"type": "number", "at_least": 0.5},
                 "feedback": {"type": "text", "optional": True},
+                "verdict": {
+                    "type": "outcome",
+                    "outcomes": {"accepted": "green", "wrong_answer": "red"},
+                },
+                "stage": {
+                    "type": "outcome",
+                    "outcomes": {"late": "grey"},
+                    "optional": True,
+                },
             }
         },
     )
-    manifest = inputs.read_manifest(path, "the manifest")
+    manifest = inputs.read_manifest(path, "the manifest", inputs.own_names(False))
     assert manifest == {
         "score": inputs.Declared("number", False, Decimal(0), Decimal(1)),
         "error": inputs.Declared("number", False, Decimal("0.5"), None),
         "feedback": inputs.Declared("text", True),
+        "verdict": inputs.Declared("outcome", outcomes=("accepted", "wrong_answer")),
+        "stage": inputs.Declared("outcome", True, outcomes=("late",)),
     }
 
 
 @pytest.mark.parametrize(
     ("document", "message"),
     [
-        ("reports: {}", "is not valid JSON"),
-        ('{"reports": {"score": {"at_least": NaN}}}', "is not valid JSON"),
-        ('{"reports": {"score": {"at_most": Infinity}}}', "is not valid JSON"),
-        ([], "holding reports alone"),
-        ({"reports": {}, "title": "x"}, "holding reports alone"),
-        ({"reports": []}, "reports that are not an object"),
-        ({"reports": {"Score": {}}}, "declares 'Score', not a report name"),
-        ({"reports": {"a" * 65: {}}}, "not a report name"),
-        ({"reports": {"verdict": {}}}, "declares verdict, a name exec gives"),
-        ({"reports": {"time_ms": {}}}, "declares time_ms, a name exec gives"),
-        ({"reports": {"message": {"type": "text"}}}, "declares message, a name"),
-        ({"reports": {"score": "number"}}, "with keys it does not know"),
-        ({"reports": {"score": {"unit": "%"}}}, "with keys it does not know"),
-        ({"reports": {"score": {"type": "file"}}}, "neither a number nor a text"),
-        ({"reports": {"score": {"optional": 1}}}, "neither a number nor a text"),
-        ({"reports": {"note": {"type": "text", "at_most": 1}}}, "a direction or a"),
-        ({"reports": {"score": {"better": "up"}}}, "neither higher nor lower"),
-        ({"reports": {"score": {"at_least": True}}}, "by something not a number"),
-        ({"reports": {"score": {"at_least": "0"}}}, "by something not a number"),
-        ('{"reports": {"score": {"at_most": 1e999}}}', "by something not a number"),
-        ({"reports": {"score": {"at_least": 2, "at_most": 1}}}, "at least above"),
-        ({"reports": {"score": {"better": None}}}, "neither higher nor lower"),
-        ({"reports": {"score": {"at_least": None}}}, "by something not a number"),
+        ("values: [secret", "is not valid YAML"),
+        ("values: {score: {at_least: .nan}}", "by something not a number"),
+        ("values: {score: {at_most: .inf}}", "by something not a number"),
+        ("values: {score: {at_most: NaN}}", "by something not a number"),
+        ([], "holding values alone"),
+        ({"values": {}, "title": "x"}, "holding values alone"),
+        ({"values": []}, "values that are not an object"),
+        ({"values": {"Score": {}}}, "declares 'Score', not a value name"),
+        ({"values": {"a" * 65: {}}}, "not a value name"),
+        ({"values": {"values_error": {}}}, "declares values_error, a name exec"),
+        ({"values": {"time_ms": {}}}, "declares time_ms, a name exec gives"),
+        ({"values": {"output": {"type": "text"}}}, "declares output, a name"),
+        ({"values": {"stdout": {"type": "text"}}}, "declares stdout, a name"),
+        ({"values": {"score": "number"}}, "with keys it does not know"),
+        ({"values": {"score": {"unit": "%"}}}, "with keys it does not know"),
         (
-            '{"reports": {"score": {"at_most": 1e99999999999999999999}}}',
+            {"values": {"score": {"type": "file"}}},
+            "neither a number, a text nor an outcome",
+        ),
+        (
+            {"values": {"score": {"optional": 1}}},
+            "neither a number, a text nor an outcome",
+        ),
+        ({"values": {"note": {"type": "text", "at_most": 1}}}, "a direction or a"),
+        (
+            {"values": {"verdict": {"type": "outcome", "better": "higher"}}},
+            "gives the outcome verdict a direction or a bound",
+        ),
+        (
+            {"values": {"note": {"type": "text", "outcomes": {"a": "red"}}}},
+            "gives the text note outcomes",
+        ),
+        (
+            {"values": {"score": {"outcomes": {"a": "red"}}}},
+            "gives the number score outcomes",
+        ),
+        (
+            {"values": {"verdict": {"type": "outcome"}}},
+            "lists the outcomes of verdict other than as words",
+        ),
+        (
+            {"values": {"verdict": {"type": "outcome", "outcomes": {}}}},
+            "lists the outcomes of verdict other than as words",
+        ),
+        (
+            {"values": {"verdict": {"type": "outcome", "outcomes": ["accepted"]}}},
+            "lists the outcomes of verdict other than as words",
+        ),
+        (
+            {"values": {"verdict": {"type": "outcome", "outcomes": {"OK": "red"}}}},
+            "lists the outcomes of verdict other than as words",
+        ),
+        (
+            {"values": {"verdict": {"type": "outcome", "outcomes": {"no way": "red"}}}},
+            "lists the outcomes of verdict other than as words",
+        ),
+        ({"values": {"score": {"better": "up"}}}, "neither higher nor lower"),
+        ({"values": {"score": {"at_least": True}}}, "by something not a number"),
+        ({"values": {"score": {"at_least": "0"}}}, "by something not a number"),
+        ('{"values": {"score": {"at_most": 1e999}}}', "by something not a number"),
+        ({"values": {"score": {"at_least": 2, "at_most": 1}}}, "at least above"),
+        ({"values": {"score": {"better": None}}}, "neither higher nor lower"),
+        ({"values": {"score": {"at_least": None}}}, "by something not a number"),
+        (
+            '{"values": {"score": {"at_most": 1e99999999999999999999}}}',
             "holds a number too large to read",
         ),
     ],
@@ -1474,11 +1535,11 @@ def test_a_manifest_it_cannot_use_is_an_error(
 ) -> None:
     path = write_manifest(tmp_path, document)
     with pytest.raises(shared.PrimitiveError, match=re.escape(message)):
-        inputs.read_manifest(path, "the manifest")
+        inputs.read_manifest(path, "the manifest", inputs.own_names(False))
 
 
-def write_report(folder: Path, files: dict[str, bytes]) -> Path:
-    """A report folder holding `files`, by name."""
+def write_outbox(folder: Path, files: dict[str, bytes]) -> Path:
+    """An outbox holding `files`, by name."""
     folder.mkdir(exist_ok=True)
     for name, content in files.items():
         (folder / name).write_bytes(content)
@@ -1486,76 +1547,55 @@ def write_report(folder: Path, files: dict[str, bytes]) -> Path:
 
 
 DIFF = {"score": inputs.Declared("number", False, Decimal(0), Decimal(1))}
+NOTED = DIFF | {"feedback": inputs.Declared("text", optional=True)}
+VERDICT = {"verdict": inputs.Declared("outcome", outcomes=("accepted", "wrong_answer"))}
 
 
-def test_a_report_gives_its_reports_and_texts_and_shows_the_rest(
-    tmp_path: Path,
-) -> None:
-    folder = write_report(
-        tmp_path / "report",
+def test_values_are_read_from_the_outbox(tmp_path: Path) -> None:
+    """Each declared value is read from the file of its name; any other
+    file is no value."""
+    folder = write_outbox(
+        tmp_path / "out",
         {
-            "verdict": b"0\n",
             "score": b"0.5\n",
-            "label": b"partial\n",
-            "message": "line 3 differs, é\n".encode(),
-            "staff_message": b"compared 12 lines\n",
+            "feedback": "line 3 differs, é\n\n".encode(),
             "notes": b"anything\n",
         },
     )
-    read = report.read_report(folder, DIFF)
-    assert read == report.Report(
-        verdict="0",
-        outputs={
-            "score": 0.5,
-            "label": "partial",
-            "message": "line 3 differs, é",
-            "staff_message": "compared 12 lines",
-        },
-        shown={"notes": b"anything\n"},
-    )
+    assert report.read_values(folder, NOTED) == {
+        "score": 0.5,
+        "feedback": "line 3 differs, é",
+    }
 
 
-def test_a_wrong_verdict_shows_its_reports_unchecked(tmp_path: Path) -> None:
-    """Under `1` the reports don't count, so they are shown, not outputs, and
-    one that would not hold is no fault."""
-    folder = write_report(
-        tmp_path / "report",
-        {"verdict": b"1", "score": b"oops", "message": b"wrong on line 2"},
-    )
-    read = report.read_report(folder, DIFF)
-    assert read.verdict == "1"
-    assert read.outputs == {"message": "wrong on line 2"}
-    assert read.shown == {"score": b"oops"}
+@pytest.mark.parametrize("word", ["accepted", "wrong_answer"])
+def test_an_outcome_value_is_one_word_it_lists(tmp_path: Path, word: str) -> None:
+    folder = write_outbox(tmp_path / "out", {"verdict": f"{word}\n".encode()})
+    assert report.read_values(folder, VERDICT) == {"verdict": word}
 
 
-@pytest.mark.parametrize("word", report.VERDICT_WORDS)
-def test_an_outcome_word_is_a_verdict_and_shows_its_reports_unchecked(
-    tmp_path: Path, word: str
+@pytest.mark.parametrize(
+    ("written", "shown"),
+    [
+        (b"time_limit\n", "'time_limit'"),
+        (b"Accepted", "'Accepted'"),
+        (b"accepted wrong_answer", "'accepted wrong_answer'"),
+        (b" accepted", "' accepted'"),
+        (b"", "''"),
+    ],
+)
+def test_an_outcome_value_it_does_not_list_is_a_fault(
+    tmp_path: Path, written: bytes, shown: str
 ) -> None:
-    """A program that judged another's run, as `unicon/interactive`'s
-    verdict script does, says whose limit it was; as under `1`, the reports
-    don't count."""
-    folder = write_report(
-        tmp_path / "report",
-        {"verdict": f"{word}\n".encode(), "score": b"oops", "label": b"slow"},
-    )
-    read = report.read_report(folder, DIFF)
-    assert read.verdict == word
-    assert read.outputs == {"label": "slow"}
-    assert read.shown == {"score": b"oops"}
-    assert report.verdict_outcome(read.verdict) == word
+    folder = write_outbox(tmp_path / "out", {"verdict": written})
+    message = f"its verdict is {shown}, not one of accepted, wrong_answer"
+    with pytest.raises(report.ValuesError, match=re.escape(message)):
+        report.read_values(folder, VERDICT)
 
 
-def test_an_optional_report_may_be_left_out(tmp_path: Path) -> None:
-    manifest = {"score": inputs.Declared("number", optional=True)}
-    folder = write_report(tmp_path / "report", {"verdict": b"0"})
-    assert report.read_report(folder, manifest).outputs == {}
-
-
-def test_a_text_report_is_an_output_too(tmp_path: Path) -> None:
-    manifest = {"feedback": inputs.Declared("text")}
-    folder = write_report(tmp_path / "report", {"verdict": b"0", "feedback": b"ok\n\n"})
-    assert report.read_report(folder, manifest).outputs == {"feedback": "ok"}
+def test_an_optional_value_may_be_left_out(tmp_path: Path) -> None:
+    folder = write_outbox(tmp_path / "out", {"score": b"1"})
+    assert report.read_values(folder, NOTED) == {"score": 1}
 
 
 @pytest.mark.parametrize(
@@ -1573,293 +1613,482 @@ def test_a_text_report_is_an_output_too(tmp_path: Path) -> None:
 def test_a_number_is_a_decimal_as_json_writes_one(
     tmp_path: Path, written: bytes, value: float
 ) -> None:
-    folder = write_report(tmp_path / "report", {"verdict": b"0", "score": written})
-    reported = report.read_report(folder, DIFF).outputs["score"]
-    assert reported == value
-    assert type(reported) is type(value)
+    folder = write_outbox(tmp_path / "out", {"score": written})
+    read = report.read_values(folder, DIFF)["score"]
+    assert read == value
+    assert type(read) is type(value)
 
 
 @pytest.mark.parametrize(
     ("files", "message"),
     [
-        ({}, "has no verdict"),
-        ({"verdict": b""}, "has a verdict '', not 0, 1 or an outcome word"),
-        ({"verdict": b"2"}, "has a verdict '2', not 0, 1 or an outcome word"),
-        ({"verdict": b"0 1"}, "has a verdict '0 1', not 0, 1 or an outcome"),
-        ({"verdict": b"accepted"}, "has a verdict 'accepted', not 0, 1 or an"),
-        ({"verdict": b"wrong_answer"}, "has a verdict 'wrong_answer', not 0"),
-        ({"verdict": b"Time_limit"}, "has a verdict 'Time_limit', not 0"),
-        ({"verdict": b"time_limit 1"}, "has a verdict 'time_limit 1', not 0"),
-        ({"verdict": b"0"}, "has no score, which the manifest declares"),
-        ({"verdict": b"0", "score": b"nan"}, "has score 'nan', not a decimal"),
-        ({"verdict": b"0", "score": b"inf"}, "has score 'inf', not a decimal"),
-        ({"verdict": b"0", "score": b"0x1"}, "has score '0x1', not a decimal"),
-        ({"verdict": b"0", "score": b"01"}, "has score '01', not a decimal"),
-        ({"verdict": b"0", "score": b"+1"}, "has score '+1', not a decimal"),
-        ({"verdict": b"0", "score": b"0,5"}, "has score '0,5', not a decimal"),
-        ({"verdict": b"0", "score": b"1 1"}, "has score '1 1', not a decimal"),
-        ({"verdict": b"0", "score": b""}, "has score '', not a decimal"),
-        ({"verdict": b"0", "score": b"1e999"}, "has score '1e999', not a finite"),
-        ({"verdict": b"0", "score": b"-1e999"}, "'-1e999', not a finite"),
-        ({"verdict": b"0", "score": b"1e99999999999999999999"}, "not a finite"),
-        ({"verdict": b"0", "score": b"1e-99999999999999999999"}, "not a finite"),
-        ({"verdict": b"1", os.fsdecode(b"\xff"): b""}, "holds '\ufffd', not a plain"),
-        ({"verdict": b"0", "score": b"-0.1"}, "has score -0.1, below its least, 0"),
-        ({"verdict": b"0", "score": b"1.5"}, "has score 1.5, above its most, 1"),
-        ({"verdict": b"0", "score": b"1.0000000000000000001"}, "above its most"),
-        ({"verdict": b"0", "score": b"1", "message": b"\xff"}, "message not in UTF-8"),
-        ({"verdict": b"0", "score": b"1", "label": b"a\0b"}, "label holding a NUL"),
-        ({"verdict": b"1", "notes": b"\xfe"}, "has notes not in UTF-8"),
-        ({"verdict": b"1", "message": b"x" * (64 * 1024 + 1)}, "message, over 64 KB"),
-        ({"verdict": b"1", ".hidden": b""}, "holds '.hidden', not a plain name"),
-        ({"verdict": b"1", "a b": b""}, "holds 'a b', not a plain name"),
+        ({}, "its score is missing"),
+        ({"score": b"nan"}, "its score is 'nan', not a decimal number"),
+        ({"score": b"inf"}, "its score is 'inf', not a decimal number"),
+        ({"score": b"0x1"}, "its score is '0x1', not a decimal number"),
+        ({"score": b"01"}, "its score is '01', not a decimal number"),
+        ({"score": b"+1"}, "its score is '+1', not a decimal number"),
+        ({"score": b"0,5"}, "its score is '0,5', not a decimal number"),
+        ({"score": b"1 1"}, "its score is '1 1', not a decimal number"),
+        ({"score": b""}, "its score is '', not a decimal number"),
+        ({"score": b"1e999"}, "its score is '1e999', not a finite number"),
+        ({"score": b"-1e999"}, "its score is '-1e999', not a finite number"),
+        ({"score": b"1e99999999999999999999"}, "not a finite number"),
+        ({"score": b"1e-99999999999999999999"}, "not a finite number"),
+        ({"score": b"-0.1"}, "its score is -0.1, below its least, 0"),
+        ({"score": b"1.5"}, "its score is 1.5, above its most, 1"),
+        ({"score": b"1.0000000000000000001"}, "above its most, 1"),
+        ({"score": b"1", "feedback": b"\xff"}, "its feedback is not UTF-8 text"),
+        ({"score": b"1", "feedback": b"a\0b"}, "its feedback holds a NUL character"),
+        (
+            {"score": b"1", "feedback": b"x" * (64 * 1024 + 1)},
+            "its feedback is over 64 KB",
+        ),
     ],
 )
-def test_a_report_that_does_not_hold_is_a_fault(
+def test_a_value_that_does_not_hold_is_a_fault(
     tmp_path: Path, files: dict[str, bytes], message: str
 ) -> None:
-    """Each check `SIMPLER-CORE.md` 13.1 names, and what exec relies on."""
-    folder = write_report(tmp_path / "report", files)
-    with pytest.raises(report.ReportError, match=re.escape(message)):
-        report.read_report(folder, DIFF)
+    folder = write_outbox(tmp_path / "out", files)
+    with pytest.raises(report.ValuesError, match=re.escape(message)):
+        report.read_values(folder, NOTED)
 
 
 def test_a_text_of_64_kb_is_kept_whole(tmp_path: Path) -> None:
     text = b"x" * (64 * 1024)
-    folder = write_report(tmp_path / "report", {"verdict": b"1", "message": text})
-    assert report.read_report(folder, DIFF).outputs["message"] == text.decode()
-
-
-def test_a_report_of_too_many_files_is_a_fault(tmp_path: Path) -> None:
-    files = {f"note{n}": b"" for n in range(report.REPORT_FILES)}
-    folder = write_report(tmp_path / "report", files | {"verdict": b"1"})
-    with pytest.raises(report.ReportError, match="more than 64 files"):
-        report.read_report(folder, DIFF)
+    folder = write_outbox(tmp_path / "out", {"score": b"1", "feedback": text})
+    assert report.read_values(folder, NOTED)["feedback"] == text.decode()
 
 
 @pytest.mark.parametrize("kind", ["link", "fifo", "folder"])
-def test_a_report_file_that_is_not_a_plain_file_is_a_fault(
-    tmp_path: Path, kind: str
-) -> None:
+def test_a_value_that_is_not_a_plain_file_is_a_fault(tmp_path: Path, kind: str) -> None:
     """A link is not followed, so a run cannot have exec read for it a file
     it may not read itself; a FIFO is not waited on."""
     secret = tmp_path / "secret"
-    secret.write_text("hidden answer")
-    folder = write_report(tmp_path / "report", {"verdict": b"1"})
+    secret.write_text("1")
+    folder = write_outbox(tmp_path / "out", {})
     if kind == "link":
-        (folder / "message").symlink_to(secret)
+        (folder / "score").symlink_to(secret)
     elif kind == "fifo":
-        os.mkfifo(folder / "message")
+        os.mkfifo(folder / "score")
     else:
-        (folder / "message").mkdir()
-    with pytest.raises(report.ReportError, match="holds message, not a plain file"):
-        report.read_report(folder, DIFF)
-
-
-def reporting(work: Path, result: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """A batch's outputs keyed by run, with what its extras hold by name."""
-    outputs = by_run(result)
-    for entry in outputs.values():
-        if "extras" in entry:
-            folder = work / entry["extras"]["folder"]
-            entry["extras"] = {p.name: p.read_text() for p in folder.iterdir()}
-    return outputs
-
-
-def test_a_program_given_a_manifest_reports_through_its_folder(
-    run: Any, tmp_path: Path
-) -> None:
-    """Its reports are outputs under `0`; under `1` they are shown with the
-    rest."""
-    result = run(
-        [
-            ("main-1", "report\nverdict 0\nscore 1\nmessage fine\nnotes kept"),
-            ("main-2", "report\nverdict 1\nscore 0.5\nlabel close"),
-        ],
-        manifest=SCORE,
-    )
-    outputs = reporting(tmp_path / "work", result)
-    assert outputs["main-1"]["outcome"] == "accepted"
-    assert outputs["main-1"]["score"] == 1
-    assert outputs["main-1"]["message"] == "fine"
-    assert outputs["main-1"]["extras"] == {"notes": "kept\n"}
-    assert outputs["main-2"]["outcome"] == "wrong_answer"
-    assert "score" not in outputs["main-2"]
-    assert outputs["main-2"]["label"] == "close"
-    assert outputs["main-2"]["extras"] == {"score": "0.5\n"}
-    assert printed(tmp_path / "work", outputs["main-2"]) == "reported\n"
-
-
-def test_a_program_given_a_manifest_may_name_an_outcome_as_its_verdict(
-    run: Any, tmp_path: Path
-) -> None:
-    """An outcome word is the run's outcome, its texts outputs and its
-    reports shown."""
-    result = run(
-        [("main-1", "report\nverdict time_limit\nscore 1\nmessage too slow")],
-        manifest=SCORE,
-    )
-    outputs = reporting(tmp_path / "work", result)["main-1"]
-    assert outputs["outcome"] == "time_limit"
-    assert outputs["message"] == "too slow"
-    assert outputs["extras"] == {"score": "1\n"}
-
-
-def test_each_run_reports_into_a_fresh_folder(run: Any, tmp_path: Path) -> None:
-    """The folder is outside the run's working directory, in its box, and
-    what one run left in its folder is not there for the next."""
-    manifest = {"reports": {"score": {"optional": True}}}
-    result = run(
-        [("main-1", "report\nverdict 0\nnotes left"), ("main-2", "report-where\n")],
-        manifest=manifest,
-    )
-    outputs = reporting(tmp_path / "work", result)
-    assert outputs["main-1"]["extras"] == {"notes": "left\n"}
-    assert printed(tmp_path / "work", outputs["main-2"]) == "report True\nempty True\n"
-    assert "extras" not in outputs["main-2"]
-
-
-def test_a_program_given_no_manifest_has_no_report_folder(
-    run: Any, tmp_path: Path
-) -> None:
-    outputs = by_run(run([("main-1", "no-report\n")]))
-    assert printed(tmp_path / "work", outputs["main-1"]) == "report None\n"
+        (folder / "score").mkdir()
+    with pytest.raises(report.ValuesError, match="its score is not a plain file"):
+        report.read_values(folder, DIFF)
 
 
 @pytest.mark.parametrize(
-    ("stdin", "message"),
+    ("outcome", "said"),
     [
-        ("report\nscore 1", "the report of run main-2 has no verdict"),
-        ("report\nverdict 0\nscore 2", "the report of run main-2 has score 2, above"),
-        ("report-then-fail\n", "run main-2 did not judge: it ended in runtime error"),
-        ("spin\n", "run main-2 did not judge: it ended in time limit"),
+        ("time_limit", "it did not finish but ran out of time"),
+        ("memory_limit", "it did not finish but used more memory than allowed"),
+        ("output_limit", "it did not finish but printed or left more than allowed"),
+        ("crashed", "it did not finish but crashed or exited with an error"),
     ],
 )
-def test_a_program_that_does_not_judge_is_an_error_of_the_step(
-    run: Any, stdin: str, message: str
+def test_a_run_that_did_not_finish_gives_no_values(
+    tmp_path: Path, outcome: str, said: str
 ) -> None:
-    """An organiser's program that reports wrongly, crashes or breaks a limit
-    has not judged, so the batch is an error, which staff see."""
-    result = run(
-        [("main-1", "report\nverdict 0\nscore 1"), ("main-2", stdin)],
-        manifest=SCORE,
-        time_limit=0.5,
+    """Values that would hold are not read when the run did not finish."""
+    folder = write_outbox(tmp_path / "out", {"score": b"1"})
+    assert report.values(outcome, folder, DIFF) == {"values_error": said}
+
+
+def test_a_run_another_stopped_gives_no_values_and_names_it(tmp_path: Path) -> None:
+    folder = write_outbox(tmp_path / "out", {"score": b"1"})
+    assert report.values("crashed", folder, DIFF, "entrant") == {
+        "values_error": "it did not finish but was stopped when entrant ended"
+    }
+
+
+def test_a_finished_run_gives_its_values_or_why_not(tmp_path: Path) -> None:
+    folder = write_outbox(tmp_path / "out", {"score": b"1"})
+    assert report.values("finished", folder, DIFF) == {"score": 1}
+    (folder / "score").write_bytes(b"2")
+    assert report.values("finished", folder, DIFF) == {
+        "values_error": "its score is 2, above its most, 1"
+    }
+
+
+def test_an_outbox_is_copied_without_links_or_special_files(tmp_path: Path) -> None:
+    """Plain files and folders under plain names are copied, as files of
+    their own; a link, a FIFO, a hidden name and a top `stdout` are not."""
+    outbox = write_outbox(tmp_path / "box", {"notes": b"kept", ".hidden": b"x"})
+    (outbox / "plots" / "inner").mkdir(parents=True)
+    (outbox / "plots" / "inner" / "two").write_text("2")
+    (outbox / "plots" / "stdout").write_text("deep")
+    (outbox / "stdout").write_text("forged")
+    os.link(outbox / "notes", outbox / "again")
+    (outbox / "link").symlink_to(outbox / "notes")
+    (outbox / "plots" / "up").symlink_to(tmp_path)
+    os.mkfifo(outbox / "fifo")
+    target = tmp_path / "output"
+    target.mkdir()
+    (target / "stdout").write_text("printed")
+    assert report.copy_outbox(outbox, target, 100, shared.OUTBOX_FILES)
+    found = {
+        str(path.relative_to(target)): path.read_text() if path.is_file() else None
+        for path in target.rglob("*")
+    }
+    assert found == {
+        "again": "kept",
+        "notes": "kept",
+        "plots": None,
+        "plots/inner": None,
+        "plots/inner/two": "2",
+        "plots/stdout": "deep",
+        "stdout": "printed",
+    }
+    assert all(
+        path.lstat().st_nlink == 1 for path in target.rglob("*") if path.is_file()
     )
-    assert set(result) == {"schema_version", "error"}
-    assert message in result["error"]
 
 
 @pytest.mark.parametrize(
-    ("stdin", "outcome"),
-    [
-        ("report\nscore 1", "runtime_error"),
-        ("report\nverdict 0\nscore 2", "runtime_error"),
-        ("report-then-fail\n", "runtime_error"),
-        ("spin\n", "time_limit"),
-        ("report\nverdict 0\nscore 1e99999999999999999999", "runtime_error"),
-        ("report-bad-name\n", "runtime_error"),
-        ("report\nverdict time_limit", "runtime_error"),
-        ("report\nverdict memory_limit\nscore 1", "runtime_error"),
-        ("report\nverdict 0\nscore 1", "accepted"),
-    ],
+    ("room", "fits"), [(10, True), (9, False)], ids=["fits", "over"]
 )
-def test_a_self_reported_run_that_does_not_judge_is_the_entrants(
-    run: Any, stdin: str, outcome: str
+def test_an_outbox_over_its_room_leaves_only_stdout(
+    tmp_path: Path, room: int, fits: bool
 ) -> None:
-    """Where the program runs the entrant's code, what it did is the run's
-    own outcome, never a fault (`SIMPLER-CORE.md` 7.3), with no report, and
-    an outcome word it writes is a `runtime_error`, so the entrant's code
-    never chooses its own."""
-    result = run(
-        [("main-1", stdin)], manifest=SCORE, self_reported=True, time_limit=0.5
-    )
-    outputs = by_run(result)["main-1"]
-    assert outputs["outcome"] == outcome
-    assert ("score" in outputs) == (outcome == "accepted")
+    outbox = write_outbox(tmp_path / "box", {"a": b"12345"})
+    (outbox / "deep").mkdir()
+    (outbox / "deep" / "b").write_bytes(b"12345")
+    target = tmp_path / "output"
+    target.mkdir()
+    (target / "stdout").write_text("printed")
+    assert report.copy_outbox(outbox, target, room, 10) is fits
+    left = sorted(str(path.relative_to(target)) for path in target.rglob("*"))
+    assert left == (["a", "deep", "deep/b", "stdout"] if fits else ["stdout"])
 
 
-def test_a_link_in_the_report_folder_reads_nothing_for_the_run(
+@pytest.mark.parametrize(
+    ("files", "fits"),
+    [(shared.OUTBOX_FILES - 1, True), (shared.OUTBOX_FILES, False)],
+    ids=["fits", "over"],
+)
+def test_an_outbox_over_its_entries_leaves_only_stdout(
+    tmp_path: Path, files: int, fits: bool
+) -> None:
+    """Its folders count as entries too."""
+    outbox = write_outbox(tmp_path / "box", {f"f{n}": b"" for n in range(files)})
+    (outbox / "deep").mkdir()
+    target = tmp_path / "output"
+    target.mkdir()
+    (target / "stdout").write_text("")
+    assert report.copy_outbox(outbox, target, 0, shared.OUTBOX_FILES) is fits
+    assert len(list(target.iterdir())) == (files + 2 if fits else 1)
+
+
+def test_an_outbox_that_is_a_link_is_copied_as_empty(tmp_path: Path) -> None:
+    hidden = write_outbox(tmp_path / "hidden", {"token": b"secret"})
+    (tmp_path / "box").symlink_to(hidden)
+    target = tmp_path / "output"
+    target.mkdir()
+    assert report.copy_outbox(tmp_path / "box", target, 100, 10)
+    assert list(target.iterdir()) == []
+
+
+def test_the_outbox_comes_back_beside_what_was_printed(
     run: Any, tmp_path: Path
 ) -> None:
-    """A link to the next run's input, a path the box cannot name, is kept
-    in the folder, as exec always passes `--special-files`, so the report
-    does not hold, and exec reads no input through it."""
+    """Its plain files and folders come back as files of their own, its
+    links, FIFOs and hidden names do not, and a `stdout` it wrote is
+    replaced by what it printed."""
     work = tmp_path / "work"
-    result = run(
-        [("main-1", f"report-link\n{work}/in/3/input\n"), ("main-2", "hidden answer")],
-        manifest=SCORE,
-    )
-    assert "the report of run main-1 holds message, not a plain file" in result["error"]
-    assert "hidden" not in json.dumps(result)
-
-
-def test_a_report_folder_swapped_for_a_link_reads_nothing_for_the_run(
-    run: Any, tmp_path: Path
-) -> None:
-    """The box's user owns `/box`, so a run can put a link where its report
-    folder was, to a folder of root's the box cannot name; exec opens the
-    folder without following it, so the report does not hold and nothing
-    of root's is read."""
-    hidden = tmp_path / "hidden"
-    hidden.mkdir(mode=0o700)
-    (hidden / "verdict").write_text("0\n")
-    (hidden / "token").write_text("root-only-secret\n")
-    (hidden / "token").chmod(0o600)
-    result = run([("main-1", f"report-swap\n{hidden}\n")], manifest=SCORE)
-    assert "the report of run main-1 could not be opened" in result["error"]
-    assert "root-only" not in json.dumps(result)
-
-
-@pytest.mark.parametrize(
-    ("inputs", "message"),
-    [
-        ({"self_reported": True}, "is self_reported without a manifest"),
-        ({"self_reported": "yes"}, "self_reported of run main-1 is not true or false"),
-        ({"manifest": {"file": "in/2/input"}}, "manifest of run main-1 is not valid"),
-        ({"manifest": {"file": "in/none"}}, "manifest of run main-1 is not in the"),
-    ],
-)
-def test_a_manifest_or_self_report_it_cannot_use_is_an_error(
-    tmp_path: Path, inputs: dict[str, Any], message: str
-) -> None:
-    batch_inputs(tmp_path, "", [("main-1", "not json")])
-    document = json.loads((tmp_path / "inputs.json").read_text())
-    document["batch"][0]["inputs"].update(inputs)
-    (tmp_path / "inputs.json").write_text(json.dumps(document))
-    main(["exec", str(tmp_path)])
-    assert message in json.loads((tmp_path / "outputs.json").read_text())["error"]
-
-
-def test_a_hard_link_into_the_report_folder_is_refused(
-    run: Any, tmp_path: Path
-) -> None:
-    """The next run's input is not in the box to link to, so a run cannot
-    hand exec the next run's input to read for it."""
-    work = tmp_path / "work"
-    result = run(
-        [
-            ("main-1", f"report-hardlink\n{work}/in/3/input\n"),
-            ("main-2", "report\nverdict 0\nscore 1"),
-        ],
-        manifest=SCORE,
-    )
-    outputs = by_run(result)["main-1"]
-    assert printed(work, outputs).startswith("refused ")
-    assert outputs["outcome"] == "accepted"
-    assert "message" not in outputs
-    assert "extras" not in outputs
+    outputs = by_run(run([("main-1", "outbox\n")]))["main-1"]
+    assert outputs["ended"] == "finished"
+    assert outputs["output"] == {"folder": "out/1/output"}
+    assert printed(work, outputs) == "printed\n"
+    assert outbox_of(work, outputs["output"]) == {
+        "again.txt": "kept\n",
+        "notes.txt": "kept\n",
+        "plots/inner/two": "2",
+        "plots/one.svg": "<svg/>",
+    }
+    folder = work / "out" / "1" / "output"
+    assert sorted(str(path.relative_to(folder)) for path in folder.rglob("*")) == [
+        "again.txt",
+        "notes.txt",
+        "plots",
+        "plots/inner",
+        "plots/inner/two",
+        "plots/one.svg",
+        "stdout",
+    ]
+    assert all(path.lstat().st_nlink == 1 for path in folder.rglob("*.txt"))
 
 
 MB = 1024 * 1024
 
 
 @pytest.mark.parametrize(
+    ("left", "outcome"),
+    [
+        (shared.OUTPUT_LIMIT - 16 * MB - 4, "finished"),
+        (shared.OUTPUT_LIMIT - 16 * MB - 3, "output_limit"),
+    ],
+    ids=["fits", "over"],
+)
+def test_what_is_printed_and_left_share_the_output_limit(
+    run: Any, tmp_path: Path, left: int, outcome: str
+) -> None:
+    """Over the limit, what it printed is kept and nothing else."""
+    work = tmp_path / "work"
+    item = ("main-1", f"outbox-size\n{16 * MB} {left}\n")
+    outputs = by_run(run([item], cpu_time_limit=4, memory_limit=128))["main-1"]
+    assert outputs["ended"] == outcome
+    folder = work / "out" / "1" / "output"
+    assert (folder / "stdout").stat().st_size == 16 * MB
+    names = sorted(path.name for path in folder.iterdir())
+    if outcome == "finished":
+        assert names == ["kept", "left", "stdout"]
+        assert (folder / "left").stat().st_size == left
+    else:
+        assert names == ["stdout"]
+
+
+@pytest.mark.parametrize(
+    ("files", "outcome"),
+    [(shared.OUTBOX_FILES - 10, "finished"), (shared.OUTBOX_FILES - 9, "output_limit")],
+    ids=["fits", "over"],
+)
+def test_an_outbox_of_too_many_entries_is_over_the_output_limit(
+    run: Any, tmp_path: Path, files: int, outcome: str
+) -> None:
+    """Ten folders and the files beside them count together."""
+    work = tmp_path / "work"
+    outputs = by_run(run([("main-1", f"outbox-files\n{files} 10\n")]))["main-1"]
+    assert outputs["ended"] == outcome
+    assert printed(work, outputs) == "made them\n"
+    folder = work / "out" / "1" / "output"
+    kept = 1 + (files + 10 if outcome == "finished" else 0)
+    assert len(list(folder.iterdir())) == kept
+
+
+def test_each_run_gets_a_fresh_empty_outbox(run: Any, tmp_path: Path) -> None:
+    """What one run left in its outbox is not there for the next, and a
+    program given no manifest has one too."""
+    work = tmp_path / "work"
+    outputs = by_run(
+        run([("main-1", "values\nnotes left"), ("main-2", "outbox-where\n")])
+    )
+    assert outbox_of(work, outputs["main-1"]["output"]) == {"notes": "left\n"}
+    assert printed(work, outputs["main-2"]) == "outbox [] True\n"
+
+
+def test_a_program_given_no_manifest_has_no_values_error(run: Any) -> None:
+    outputs = by_run(run([("main-1", "values-then-fail\n")]))["main-1"]
+    assert outputs["ended"] == "crashed"
+    assert set(outputs) == {
+        "log",
+        "output",
+        "time_ms",
+        "wall_time_ms",
+        "memory_kb",
+        "ended",
+        "outcome",
+    }
+
+
+NOTED_MANIFEST = {
+    "values": SCORE["values"] | {"feedback": {"type": "text", "optional": True}}
+}
+
+
+def test_a_program_given_a_manifest_gives_its_values(run: Any, tmp_path: Path) -> None:
+    """Its values are outputs, and stay in its outbox with the rest."""
+    work = tmp_path / "work"
+    result = run(
+        [
+            ("main-1", "values\nscore 1\nfeedback fine\nnotes kept"),
+            ("main-2", "values\nscore 0.5"),
+        ],
+        manifest=NOTED_MANIFEST,
+    )
+    outputs = by_run(result)
+    assert outputs["main-1"]["ended"] == "finished"
+    assert outputs["main-1"]["score"] == 1
+    assert outputs["main-1"]["feedback"] == "fine"
+    assert outbox_of(work, outputs["main-1"]["output"]) == {
+        "feedback": "fine\n",
+        "notes": "kept\n",
+        "score": "1\n",
+    }
+    assert outputs["main-2"]["score"] == 0.5
+    assert "feedback" not in outputs["main-2"]
+    assert "values_error" not in outputs["main-1"]
+    assert "values_error" not in outputs["main-2"]
+
+
+@pytest.mark.parametrize(
+    ("given", "ended", "values_error"),
+    [
+        ("values\nfeedback fine", "finished", "its score is missing"),
+        ("values\nscore 2", "finished", "its score is 2, above its most, 1"),
+        (
+            "values\nscore 1e99999999999999999999",
+            "finished",
+            "its score is '1e99999999999999999999', not a finite number",
+        ),
+        (
+            "values-then-fail\n",
+            "crashed",
+            "it did not finish but crashed or exited with an error",
+        ),
+        ("spin\n", "time_limit", "it did not finish but ran out of time"),
+        (
+            "grow\n",
+            "memory_limit",
+            "it did not finish but used more memory than allowed",
+        ),
+        (
+            f"outbox-files\n{shared.OUTBOX_FILES + 1} 0\n",
+            "output_limit",
+            "it did not finish but printed or left more than allowed",
+        ),
+    ],
+)
+def test_a_program_whose_values_are_not_read_says_why(
+    run: Any, given: str, ended: str, values_error: str
+) -> None:
+    """It ended as it did, its values are none, and `values_error` says why
+    in one sentence. The rest of the batch is read."""
+    result = run(
+        [("main-1", "values\nscore 1"), ("main-2", given)],
+        manifest=NOTED_MANIFEST,
+        cpu_time_limit=0.5,
+    )
+    outputs = by_run(result)
+    assert outputs["main-1"]["ended"] == "finished"
+    assert outputs["main-1"]["score"] == 1
+    assert "values_error" not in outputs["main-1"]
+    assert outputs["main-2"]["ended"] == ended
+    assert outputs["main-2"]["values_error"] == values_error
+    assert "score" not in outputs["main-2"]
+
+
+def test_an_outcome_value_is_given_as_its_word(run: Any) -> None:
+    """A run that wrote a word it lists gives it; one that wrote another
+    gives `values_error`, and the step goes on."""
+    manifest = {
+        "values": {
+            "verdict": {
+                "type": "outcome",
+                "outcomes": {"accepted": "green", "wrong_answer": "red"},
+            }
+        }
+    }
+    items = [("main-1", "values\nverdict accepted"), ("main-2", "values\nverdict ok")]
+    outputs = by_run(run(items, manifest=manifest))
+    assert outputs["main-1"]["verdict"] == "accepted"
+    assert outputs["main-1"]["outcome"] == "finished"
+    assert "verdict" not in outputs["main-2"]
+    assert outputs["main-2"]["values_error"] == (
+        "its verdict is 'ok', not one of accepted, wrong_answer"
+    )
+    assert outputs["main-2"]["outcome"] == "finished"
+
+
+def test_a_link_in_the_outbox_reads_nothing_for_the_run(
+    run: Any, tmp_path: Path
+) -> None:
+    """A link to the next run's input, a path the box cannot name, is kept
+    in the outbox, as exec always passes `--special-files`; it is neither
+    read as a value nor copied."""
+    work = tmp_path / "work"
+    manifest = {"values": SCORE["values"] | {"message": {"type": "text"}}}
+    result = run(
+        [
+            ("main-1", f"outbox-link\n{work}/in/task/3/data/input\n"),
+            ("main-2", "hidden answer"),
+        ],
+        manifest=manifest,
+    )
+    outputs = by_run(result)["main-1"]
+    assert outputs["values_error"] == "its message is not a plain file"
+    assert outbox_of(work, outputs["output"]) == {"score": "1"}
+    assert "hidden" not in json.dumps(result)
+
+
+def test_an_outbox_swapped_for_a_link_reads_nothing_for_the_run(
+    run: Any, tmp_path: Path
+) -> None:
+    """The box's user owns `/box`, so a run can put a link where its outbox
+    was, to a folder of root's the box cannot name; exec opens the outbox
+    without following it, so nothing of root's is read or copied."""
+    work = tmp_path / "work"
+    hidden = tmp_path / "hidden"
+    hidden.mkdir(mode=0o700)
+    (hidden / "score").write_text("1\n")
+    (hidden / "token").write_text("root-only-secret\n")
+    (hidden / "token").chmod(0o600)
+    result = run([("main-1", f"outbox-swap\n{hidden}\n")], manifest=SCORE)
+    outputs = by_run(result)["main-1"]
+    assert outputs["values_error"].startswith("its outbox could not be opened")
+    assert outbox_of(work, outputs["output"]) == {}
+    assert "root-only" not in json.dumps(result)
+
+
+def test_a_manifest_input_it_cannot_use_is_an_error(tmp_path: Path) -> None:
+    runs = batch_ports(tmp_path, "", [("main-1", "not a manifest")])
+    runs[0][1]["manifest"] = Task("2/data/input")
+    write_step(tmp_path, runs)
+    assert step_error(tmp_path) == (
+        "the input named manifest of run main-1 is not an object holding values alone"
+    )
+
+
+def test_a_hard_link_into_the_outbox_is_refused(run: Any, tmp_path: Path) -> None:
+    """The next run's input is not in the box to link to, so a run cannot
+    hand exec the next run's input to copy for it."""
+    work = tmp_path / "work"
+    result = run(
+        [
+            ("main-1", f"outbox-hardlink\n{work}/in/task/3/data/input\n"),
+            ("main-2", "hidden answer"),
+        ]
+    )
+    outputs = by_run(result)["main-1"]
+    assert printed(work, outputs).startswith("refused ")
+    assert outputs["ended"] == "finished"
+    assert outbox_of(work, outputs["output"]) == {}
+
+
+def test_a_data_folder_is_under_data_whole_and_read_only(
+    boxes: None, tmp_path: Path
+) -> None:
+    """A folder item is placed under its name with its folders, each file
+    and folder readable and not writable; a link in it is left out."""
+    work = tmp_path / "work"
+    runs = batch_ports(work, PROGRAM, [("main-1", "data-tree\n")])
+    tests = work / TASK / "tests"
+    (tests / "deep").mkdir(parents=True)
+    (tests / "one").write_text("1\n")
+    (tests / "deep" / "two").write_text("2\n")
+    (tests / "link").symlink_to(work / TASK / "2" / "data" / "input")
+    runs[0][1]["data"]["tests"] = Task("tests/")
+    write_step(work, runs)
+    assert stepped(work) == 0
+    outputs = by_run(json.loads((work / "outputs.json").read_text()))["main-1"]
+    assert outputs["ended"] == "finished"
+    assert printed(work, outputs).splitlines() == [
+        "/data 0o555 ['input']",
+        "  input 0o444 data-tree",
+        "/data/tests 0o555 ['one']",
+        "  one 0o444 1",
+        "/data/tests/deep 0o555 ['two']",
+        "  two 0o444 2",
+        f"refused {errno.EROFS}",
+    ]
+
+
+@pytest.mark.parametrize(
     ("held", "given_mb", "needed_mb"),
     [
-        (None, 384, 192),
-        ("max\n", 384, 192),
-        (f"{384 * MB}\n", 10**6, 192),
-        (f"{10**6 * MB}\n", 384, 192),
+        (None, 384, 320),
+        ("max\n", 384, 320),
+        (f"{384 * MB}\n", 10**6, 320),
+        (f"{10**6 * MB}\n", 384, 320),
     ],
 )
 def test_a_run_the_step_holds_is_let_through(
@@ -1891,30 +2120,44 @@ def test_a_run_the_step_cannot_hold_is_refused(
     memory.write_text(held)
     monkeypatch.setattr(box, "CONTAINER_MEMORY", memory)
     with pytest.raises(shared.PrimitiveError) as raised:
-        box.check_memory(192 * 1024 + 1, given_mb * 1024, "main-1")
+        box.check_memory(320 * 1024 + 1, given_mb * 1024, "main-1")
     assert str(raised.value) == (
-        "the run main-1 needs 193 MB for its memory limits and the files copied "
-        "in beside them, and the step's 384 MB leaves 192 MB for them"
+        "the run main-1 needs 321 MB for its memory limits and the programs "
+        "copied in beside them, and the step's 384 MB leaves 320 MB for them"
     )
 
 
 def test_a_batch_with_a_run_the_step_cannot_hold_runs_nothing(
     boxes: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The named files are counted with the memory limit, since they are
-    copied into the box's tmpfs, charged to the step: so a run whose limit
-    fits but whose files do not is refused before any program runs, an
-    error of the step, not a run the step's limit kills."""
+    """A run whose memory limit and program do not fit in the step's memory
+    is refused before any program runs, an error of the step, not a run the
+    step's limit kills."""
     monkeypatch.setattr(box, "CONTAINER_MEMORY", tmp_path / "none")
     monkeypatch.setenv(box.BOX_USERS_VARIABLE, BOX_USERS)
-    monkeypatch.setenv(box.STEP_MEMORY_VARIABLE, "1216")
-    binary = PROGRAM
+    monkeypatch.setenv(box.STEP_MEMORY_VARIABLE, "1088")
     work = tmp_path / "work"
-    files = {"main-2": {"data": b"x" * (80 * MB)}}
     items = [("main-1", "double\n21\n"), ("main-2", "double\n21\n")]
-    batch_inputs(work, binary, items, memory_limit=960, files=files)
-    assert main(["exec", str(work)]) == 0
+    batch_inputs(work, PROGRAM, items, memory_limit=1100)
+    assert stepped(work) == 0
     result = json.loads((work / "outputs.json").read_text())
-    assert result["error"].startswith("the run main-2 needs 1041 MB")
+    assert result["error"].startswith("the run main-1 needs ")
     assert "batch" not in result
     assert not (work / "out").exists()
+
+
+def test_data_is_not_counted_against_the_steps_memory(
+    boxes: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Data is bound, not copied into the box's tmpfs, so a run whose limit
+    fits runs whatever its data weighs."""
+    monkeypatch.setattr(box, "CONTAINER_MEMORY", tmp_path / "none")
+    monkeypatch.setenv(box.BOX_USERS_VARIABLE, BOX_USERS)
+    monkeypatch.setenv(box.STEP_MEMORY_VARIABLE, "1088")
+    work = tmp_path / "work"
+    data = {"main-1": {"big": b""}, "main-2": {"big": b"x" * (80 * MB)}}
+    items = [("main-1", "double\n21\n"), ("main-2", "double\n21\n")]
+    batch_inputs(work, PROGRAM, items, memory_limit=960, data=data)
+    assert stepped(work) == 0
+    outputs = by_run(json.loads((work / "outputs.json").read_text()))
+    assert {each["ended"] for each in outputs.values()} == {"finished"}

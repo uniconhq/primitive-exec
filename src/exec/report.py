@@ -1,208 +1,142 @@
-"""What a run came to: its outcome from how it ended, what a program given
-a manifest reported, and the JSON files exec writes.
+"""What a run came to: how it ended, what it left in its outbox, the values a
+program given a manifest wrote there, and the JSON files exec writes.
 """
 
 import json
 import math
 import os
 import re
+import shutil
 from collections.abc import Mapping
-from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
-from stat import S_ISREG
+from stat import S_ISDIR, S_ISREG
 
 from exec.box import Run
-from exec.inputs import Declared, Entry, Item
-from exec.shared import FILE_NAME, OUTPUT_LIMIT, PrimitiveError
+from exec.inputs import Declared
+from exec.shared import FILE_NAME
 
-TEXTS = ("label", "message", "staff_message")
-"""The text files a report may hold besides its reports, each an output of
-its name: a finer name for the outcome, a message for the entrant, and one for
-staff alone."""
-VERDICT_WORDS = ("time_limit", "memory_limit", "output_limit", "runtime_error")
-"""The outcomes a report's verdict may name besides `0` and `1`: a program
-that judged another program's run, as `unicon/interactive`'s verdict script
-judges the programs exec ran together, says whose limit it was, or that it
-crashed. From a `self_reported` run, the entrant's code, such a word is the
-run's `runtime_error`, so that code never chooses its own outcome."""
-REPORT_TEXT_LIMIT = 64 * 1024
-"""The most bytes one file in a report folder may hold."""
-REPORT_FILES = 64
-"""The most files a report folder may hold."""
+STDOUT = "stdout"
+"""The file in a program's copied outbox that holds what it printed."""
+VALUE_LIMIT = 64 * 1024
+"""The most bytes one value's file may hold."""
 DECIMAL = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
-"""A reported number, as JSON writes one: so `1e-05`, as Python prints a small
+"""A number value, as JSON writes one: so `1e-05`, as Python prints a small
 float, is one, and `nan`, `inf` and `0x10` are not."""
 WHOLE = re.compile(r"-?(?:0|[1-9][0-9]*)")
+ENDED = {
+    "time_limit": "ran out of time",
+    "memory_limit": "used more memory than allowed",
+    "output_limit": "printed or left more than allowed",
+    "crashed": "crashed or exited with an error",
+}
+"""How a run that did not finish ended, for `values_error`."""
+FOLDER = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+FILE = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
 
 
-class ReportError(Exception):
-    """What a run given a manifest reported does not hold: the end of a
-    sentence that begins with the run's report."""
+class ValuesError(Exception):
+    """A value a program wrote does not hold: one sentence saying which and
+    why."""
 
 
-@dataclass(frozen=True)
-class Report:
-    """What a run given a manifest reported: its verdict, `0`, `1` or one of
-    `VERDICT_WORDS`, the outputs it gives, and the files only shown with the
-    run, by name."""
+def judge(run: Run, out_of_memory: int | None) -> str:
+    """How a run ended, from what isolate and the box's tmpfs say, in this
+    order.
 
-    verdict: str
-    outputs: dict[str, object]
-    shown: dict[str, bytes]
+    A run the kernel killed for the box's memory is `memory_limit`, though
+    isolate reads that as a signal too, and so is one that left its tmpfs no
+    file or folder to give: it was stopped by what its files held, as every
+    one of them takes memory. Then `TO`, isolate's for the CPU time and the
+    wall clock both, is `time_limit`. Then output over its limit is
+    `output_limit`, before the signal, since a run that printed on died of
+    `SIGPIPE` when exec stopped reading. A runtime that ends with its
+    language's `out_of_memory` return code ran out of its heap,
+    `memory_limit`, as a jar does with code 3 and Node by `SIGABRT`. Any
+    other signal or failure is `crashed`, and a clean exit `finished`.
+    """
+    if run.out_of_memory or run.no_inodes:
+        return "memory_limit"
+    if run.status == "TO":
+        return "time_limit"
+    if run.over_output:
+        return "output_limit"
+    if out_of_memory is not None and run.returncode == out_of_memory:
+        return "memory_limit"
+    if run.status in ("RE", "SG") or run.returncode != 0:
+        return "crashed"
+    return "finished"
 
 
-def reported(
-    item: Item, entry: Entry, outcome: str, folder: Path, out: Path
+def values(
+    ended: str,
+    outbox: Path,
+    manifest: dict[str, Declared],
+    stopper: str | None = None,
 ) -> dict[str, object]:
-    """The outputs a run of the one-program form, its program `entry` given
-    a manifest, adds from its report `folder`, and the outcome its verdict
-    gives, the run's processes all gone.
-
-    Each report is an output on a verdict of `0` alone, as an output that
-    counts is written only on `accepted`; the texts in `TEXTS` are outputs on
-    either verdict, and every other file is copied under `out/extras/`, shown
-    with the run and never a column, as are the reports under `1`.
-
-    A run that did not end `accepted` did not judge, nor did one whose
-    report does not hold: an error of the step, retried and then left for
-    staff, unless the run is `self_reported`, when what the entrant's code
-    did is the run's own outcome, its limit or a `runtime_error`, with no
-    report. A `self_reported` run's verdict word is a `runtime_error` too.
-    """
-    if outcome != "accepted":
-        if entry.self_reported:
-            return {}
-        raise PrimitiveError(
-            f"the program given a manifest for run {item.run} did not judge: it "
-            f"ended in {outcome.replace('_', ' ')}"
-        )
+    """What a program given `manifest` gives of its values: those it wrote
+    in `outbox` when it finished, or else `values_error` saying why none
+    were read, naming `stopper`, the program whose end stopped it, if
+    one did."""
+    why = f"was stopped when {stopper} ended" if stopper else ENDED.get(ended)
+    if why is not None:
+        return {"values_error": f"it did not finish but {why}"}
     try:
-        report = read_report(folder, entry.manifest or {})
-    except ReportError as fault:
-        if entry.self_reported:
-            return {"outcome": "runtime_error"}
-        raise PrimitiveError(f"the report of run {item.run} {fault}") from None
-    if entry.self_reported and report.verdict in VERDICT_WORDS:
-        return {"outcome": "runtime_error"}
-    outputs = dict(report.outputs)
-    if report.shown:
-        extras = out / "extras"
-        extras.mkdir(exist_ok=True)
-        for name, content in report.shown.items():
-            (extras / name).write_bytes(content)
-        outputs["extras"] = {"folder": f"out/{item.number}/extras"}
-    outputs["outcome"] = verdict_outcome(report.verdict)
-    return outputs
+        return read_values(outbox, manifest)
+    except ValuesError as fault:
+        return {"values_error": str(fault)}
 
 
-def verdict_outcome(verdict: str) -> str:
-    """The outcome a report's verdict gives: `0`, judged and counted, is
-    `accepted`, `1` is `wrong_answer`, and a word of `VERDICT_WORDS` is that
-    outcome."""
-    if verdict == "0":
-        return "accepted"
-    if verdict == "1":
-        return "wrong_answer"
-    return verdict
+def read_values(outbox: Path, manifest: dict[str, Declared]) -> dict[str, object]:
+    """Each value `manifest` declares, read from the file of its name at the
+    top of `outbox`, raising `ValuesError` when one does not hold: missing
+    and not optional, not a plain file, over `VALUE_LIMIT`, a number that is
+    not a finite decimal or lies outside its bounds, a text that is not
+    UTF-8 or holds a NUL, or an outcome that is not one of its words.
 
-
-def read_report(folder: Path, manifest: dict[str, Declared]) -> Report:
-    """Read what a run wrote to its report folder, against what its manifest
-    declares, raising `ReportError` when it does not hold: no `verdict`, or
-    one that is not `0`, `1` or a word of `VERDICT_WORDS`, under which, as
-    under `1`, the reports are shown unchecked; under `0`, a declared report
-    that is not optional missing, or a number that is not a finite decimal
-    or lies outside its bounds; on any verdict, a file that is not UTF-8 text
-    without a NUL, as every file is shown as text, a file over
-    `REPORT_TEXT_LIMIT`, more than `REPORT_FILES` of them, or anything there
-    that is not a plain file under a plain name.
-    """
-    files = report_files(folder)
-    if "verdict" not in files:
-        raise ReportError("has no verdict")
-    written = files.pop("verdict").strip()
-    verdict = written.decode("ascii", "replace")
-    if verdict not in ("0", "1", *VERDICT_WORDS):
-        raise ReportError(
-            f"has a verdict {shown_bytes(written)}, not 0, 1 or an outcome word"
-        )
-    outputs: dict[str, object] = {}
-    for name in TEXTS:
-        if name in files:
-            outputs[name] = report_text(name, files.pop(name))
-    if verdict == "0":
-        for name, port in manifest.items():
-            if name not in files:
-                if not port.optional:
-                    raise ReportError(f"has no {name}, which the manifest declares")
-                continue
-            content = files.pop(name)
-            if port.kind == "text":
-                outputs[name] = report_text(name, content)
-            else:
-                outputs[name] = report_number(name, content, port)
-    for name, content in files.items():
-        report_text(name, content)
-    return Report(verdict, outputs, files)
-
-
-def report_files(folder: Path) -> dict[str, bytes]:
-    """Every file in a report folder by name, each read whole, none through a
-    link: a run that left a link there to a file it may not read, the next
-    run's input, would have exec read that file for it. The folder itself is
-    opened without following a link, since the box's user owns `/box` and
-    could put a link in its place, and everything in it is opened through
-    that descriptor. The folder is listed only as far as one file past
-    `REPORT_FILES`, so a run that left a million costs exec no more.
-    """
+    Nothing is read through a link: the box's user owns `/box` and could put
+    one in the outbox's place, so it is opened without following one, and
+    each file through it."""
     try:
-        directory = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        directory = os.open(outbox, FOLDER)
     except OSError as error:
-        raise ReportError(f"could not be opened: {error.strerror}") from None
+        raise ValuesError(f"its outbox could not be opened: {error.strerror}") from None
     try:
-        return folder_files(directory)
+        found: dict[str, object] = {}
+        for name, port in manifest.items():
+            content = value_file(directory, name)
+            if content is None:
+                if not port.optional:
+                    raise ValuesError(f"its {name} is missing")
+            elif port.kind == "text":
+                found[name] = value_text(name, content)
+            elif port.kind == "outcome":
+                found[name] = value_outcome(name, content, port)
+            else:
+                found[name] = value_number(name, content, port)
+        return found
     finally:
         os.close(directory)
 
 
-def folder_files(directory: int) -> dict[str, bytes]:
-    """Every plain file in the report folder open on `directory`, by name,
-    each opened through that descriptor, never through a link."""
-    entries: list[str] = []
+def value_file(directory: int, name: str) -> bytes | None:
+    """The file `name` in the outbox open on `directory`, none when there is
+    none."""
     try:
-        with os.scandir(directory) as listing:
-            for entry in listing:
-                entries.append(entry.name)
-                if len(entries) > REPORT_FILES:
-                    raise ReportError(f"holds more than {REPORT_FILES} files")
-    except OSError as error:
-        raise ReportError(f"could not be listed: {error.strerror}") from None
-    files: dict[str, bytes] = {}
-    for name in sorted(entries):
-        if len(name) > 255 or not FILE_NAME.fullmatch(name):
-            shown = shown_bytes(os.fsencode(name))
-            raise ReportError(f"holds {shown}, not a plain name")
-        try:
-            descriptor = os.open(
-                name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory
-            )
-        except OSError:
-            raise ReportError(f"holds {name}, not a plain file") from None
-        try:
-            if not S_ISREG(os.fstat(descriptor).st_mode):
-                raise ReportError(f"holds {name}, not a plain file")
-            content = read_capped(descriptor, REPORT_TEXT_LIMIT + 1)
-        except OSError as error:
-            raise ReportError(
-                f"holds {name}, which could not be read: {error.strerror}"
-            ) from None
-        finally:
-            os.close(descriptor)
-        if len(content) > REPORT_TEXT_LIMIT:
-            raise ReportError(f"holds {name}, over {REPORT_TEXT_LIMIT // 1024} KB")
-        files[name] = content
-    return files
+        descriptor = os.open(name, FILE, dir_fd=directory)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise ValuesError(f"its {name} is not a plain file") from None
+    try:
+        if not S_ISREG(os.fstat(descriptor).st_mode):
+            raise ValuesError(f"its {name} is not a plain file")
+        content = read_capped(descriptor, VALUE_LIMIT + 1)
+    finally:
+        os.close(descriptor)
+    if len(content) > VALUE_LIMIT:
+        raise ValuesError(f"its {name} is over {VALUE_LIMIT // 1024} KB")
+    return content
 
 
 def read_capped(descriptor: int, limit: int) -> bytes:
@@ -218,37 +152,48 @@ def read_capped(descriptor: int, limit: int) -> bytes:
     return b"".join(chunks)
 
 
-def report_text(name: str, content: bytes) -> str:
-    """One reported text: UTF-8 with no NUL, which no text the forge keeps may
+def value_text(name: str, content: bytes) -> str:
+    """One text value: UTF-8 with no NUL, which no text the forge keeps may
     hold, its trailing newlines left off, as `echo` and `print` add one."""
     try:
         text = content.decode("utf-8")
     except UnicodeDecodeError:
-        raise ReportError(f"has {name} not in UTF-8") from None
+        raise ValuesError(f"its {name} is not UTF-8 text") from None
     if "\0" in text:
-        raise ReportError(f"has {name} holding a NUL character")
+        raise ValuesError(f"its {name} holds a NUL character")
     return text.rstrip("\n")
 
 
-def report_number(name: str, content: bytes, port: Declared) -> int | float:
-    """One reported number: a decimal as JSON writes one, with spaces and
+def value_outcome(name: str, content: bytes, port: Declared) -> str:
+    """One outcome value: a text that is one of the words it lists."""
+    word = value_text(name, content)
+    if word not in port.outcomes:
+        raise ValuesError(
+            f"its {name} is {shown_bytes(word.encode())}, not one of "
+            f"{', '.join(port.outcomes)}"
+        )
+    return word
+
+
+def value_number(name: str, content: bytes, port: Declared) -> int | float:
+    """One number value: a decimal as JSON writes one, with spaces and
     newlines around it, finite as a double and within the declared bounds,
     compared as the decimal written. A whole number is given as one.
     """
     text = content.strip()
     if not DECIMAL.fullmatch(text.decode("ascii", "replace")):
-        raise ReportError(f"has {name} {shown_bytes(text)}, not a decimal number")
+        raise ValuesError(f"its {name} is {shown_bytes(text)}, not a decimal number")
     try:
         value = Decimal(text.decode("ascii"))
         finite = math.isfinite(float(value))
     except ArithmeticError:
         finite = False
     if not finite:
-        raise ReportError(f"has {name} {shown_bytes(text)}, not a finite number")
+        raise ValuesError(f"its {name} is {shown_bytes(text)}, not a finite number")
     if port.at_least is not None and value < port.at_least:
-        raise ReportError(f"has {name} {value}, below its least, {port.at_least}")
+        raise ValuesError(f"its {name} is {value}, below its least, {port.at_least}")
     if port.at_most is not None and value > port.at_most:
-        raise ReportError(f"has {name} {value}, above its most, {port.at_most}")
+        raise ValuesError(f"its {name} is {value}, above its most, {port.at_most}")
     return int(value) if WHOLE.fullmatch(text.decode("ascii")) else float(value)
 
 
@@ -258,32 +203,75 @@ def shown_bytes(content: bytes) -> str:
     return repr(text + "...") if len(content) > 24 else repr(text)
 
 
-def judge(run: Run, out_of_memory: int | None) -> str:
-    """Give a run its outcome, from what isolate and the box's tmpfs say, in
-    this order.
+def copy_outbox(outbox: Path, target: Path, room: int, files: int) -> bool:
+    """Copy into `target` every plain file and folder under a plain name
+    the program left in `outbox`, its box's processes all gone, and say
+    whether it fit: `room` bytes and `files` files and folders. What
+    does not fit is not copied at all. A `stdout` at its top is left out,
+    as what the program printed takes its place, and so are links, FIFOs
+    and other special files.
 
-    A run the kernel killed for the box's memory is `memory_limit`, though
-    isolate reads that as a signal too, and so is one that left its tmpfs no
-    file or folder to give: it was stopped by what its files held, as every
-    one of them takes memory. Then `TO`, isolate's for the CPU time and the
-    wall clock both, is `time_limit`. Then output over `OUTPUT_LIMIT` is
-    `output_limit`, before the signal, since a run that printed on died of
-    `SIGPIPE` when exec stopped reading. A runtime that ends with its
-    language's `out_of_memory` return code ran out of its heap,
-    `memory_limit`, as a jar does with code 3 and Node by `SIGABRT`. Any
-    other signal or failure is a runtime error.
+    Nothing is read through a link: the outbox is opened without following
+    one, as `read_values` opens it, and everything in it through its
+    folder's descriptor. An outbox put out of reach that way is empty.
     """
-    if run.out_of_memory or run.no_inodes:
-        return "memory_limit"
-    if run.status == "TO":
-        return "time_limit"
-    if run.output_bytes > OUTPUT_LIMIT:
-        return "output_limit"
-    if out_of_memory is not None and run.returncode == out_of_memory:
-        return "memory_limit"
-    if run.status in ("RE", "SG") or run.returncode != 0:
-        return "runtime_error"
-    return "accepted"
+    try:
+        top = os.open(outbox, FOLDER)
+    except OSError:
+        return True
+    pending = [(top, target)]
+    entries = 0
+    try:
+        while pending and entries <= files and room >= 0:
+            directory, into = pending.pop()
+            try:
+                for name, found in listed(directory, into == target):
+                    entries += 1
+                    if S_ISREG(found.st_mode):
+                        room -= found.st_size
+                    if entries > files or room < 0:
+                        break
+                    if S_ISREG(found.st_mode):
+                        copy_file(directory, name, into / name)
+                    else:
+                        (into / name).mkdir()
+                        inner = os.open(name, FOLDER, dir_fd=directory)
+                        pending.append((inner, into / name))
+            finally:
+                os.close(directory)
+    finally:
+        for directory, _ in pending:
+            os.close(directory)
+    if entries <= files and room >= 0:
+        return True
+    for path in target.iterdir():
+        if path.is_dir():
+            shutil.rmtree(path)
+        elif path.name != STDOUT:
+            path.unlink()
+    return False
+
+
+def listed(directory: int, top: bool) -> list[tuple[str, os.stat_result]]:
+    """The plain files and folders under plain names in the folder open on
+    `directory`, in name order, but a `stdout` at the `top`."""
+    with os.scandir(directory) as listing:
+        names = sorted(entry.name for entry in listing)
+    found = []
+    for name in names:
+        if not FILE_NAME.fullmatch(name) or (top and name == STDOUT):
+            continue
+        status = os.stat(name, dir_fd=directory, follow_symlinks=False)
+        if S_ISREG(status.st_mode) or S_ISDIR(status.st_mode):
+            found.append((name, status))
+    return found
+
+
+def copy_file(directory: int, name: str, copy: Path) -> None:
+    """Copy the file `name` of the folder open on `directory` to `copy`."""
+    descriptor = os.open(name, FILE, dir_fd=directory)
+    with os.fdopen(descriptor, "rb") as source, copy.open("xb") as stream:
+        shutil.copyfileobj(source, stream)
 
 
 def write_json(path: Path, document: Mapping[str, object]) -> None:

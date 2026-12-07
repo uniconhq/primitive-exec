@@ -4,9 +4,9 @@ fixture lock's toolchain, then run in boxes.
 
 Each language's program reads a mode from standard input: `double`
 prints twice the number after it, `wrong` one less, the answer a checker
-would refuse, which exec still runs to the end as `accepted`; `spin`
-runs past its time and `grow` past its memory; `crash` exits 3, which is
-a runtime error, as Kotlin's exception is.
+would refuse, which exec still runs to the end as `finished`; `spin`
+runs past its time and `grow` past its memory; `crash` exits 3, which
+ends `crashed`, as Kotlin's exception does.
 """
 
 import json
@@ -15,13 +15,20 @@ from typing import Any
 
 import pytest
 
-from support import RunImage, batch_inputs, by_run, container_limits, printed
+from support import (
+    RunImage,
+    batch_inputs,
+    batch_ports,
+    by_run,
+    printed,
+    write_step,
+)
 
 pytestmark = pytest.mark.image
 
 KOTLIN = """
 fun main() {
-    val parts = readln().trim().split(" ")
+    val parts = java.io.File("/data/input").readText().trim().split(" ")
     when (parts[0]) {
         "double" -> println(parts[1].toLong() * 2)
         "wrong" -> println(parts[1].toLong() * 2 - 1)
@@ -35,7 +42,10 @@ fun main() {
 }
 """
 JAVASCRIPT = """
-const [mode, value] = require("fs").readFileSync(0, "utf8").trim().split(/\\s+/);
+const [mode, value] = require("fs")
+  .readFileSync("/data/input", "utf8")
+  .trim()
+  .split(/\\s+/);
 if (mode === "double") console.log(2 * Number(value));
 else if (mode === "wrong") console.log(2 * Number(value) - 1);
 else if (mode === "spin") for (;;) {}
@@ -47,7 +57,8 @@ else if (mode === "grow") {
 TYPESCRIPT = """
 import { readFileSync } from "node:fs";
 
-const [mode, value]: string[] = readFileSync(0, "utf8").trim().split(/\\s+/);
+const given: string = readFileSync("/data/input", "utf8");
+const [mode, value]: string[] = given.trim().split(/\\s+/);
 const kept: Buffer[] = [];
 if (mode === "double") console.log(2 * Number(value));
 else if (mode === "wrong") console.log(2 * Number(value) - 1);
@@ -63,7 +74,7 @@ class Program
 {
     static void Main()
     {
-        var parts = Console.ReadLine().Trim().Split(' ');
+        var parts = System.IO.File.ReadAllText("/data/input").Trim().Split(' ');
         var kept = new List<byte[]>();
         switch (parts[0])
         {
@@ -83,11 +94,8 @@ class Program
 }
 """
 RUST = """
-use std::io::Read;
-
 fn main() {
-    let mut input = String::new();
-    std::io::stdin().read_to_string(&mut input).unwrap();
+    let input = std::fs::read_to_string("/data/input").unwrap();
     let parts: Vec<&str> = input.split_whitespace().collect();
     let value = || parts[1].parse::<i64>().unwrap();
     match parts[0] {
@@ -111,7 +119,7 @@ fn main() {
 }
 """
 R = """
-parts <- strsplit(trimws(readLines(file("stdin"), n = 1)), " ")[[1]]
+parts <- strsplit(trimws(readLines("/data/input", n = 1)), " ")[[1]]
 mode <- parts[1]
 if (mode == "double") {
   cat(as.numeric(parts[2]) * 2, "\\n", sep = "")
@@ -127,7 +135,7 @@ if (mode == "double") {
 }
 """
 RUBY = """
-mode, value = $stdin.read.split
+mode, value = File.read("/data/input").split
 case mode
 when "double" then puts value.to_i * 2
 when "wrong" then puts value.to_i * 2 - 1
@@ -168,20 +176,20 @@ def run_batch(
     source: dict[str, str],
     language: str,
     items: list[tuple[str, str]],
-    time_limit: float = 2.0,
+    cpu_time_limit: float = 2.0,
     memory_limit: float = 128,
     entry: str | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Run one batch of `source` in `language`, starting from `entry`, under
-    the container limits the declaration gives it."""
-    batch_inputs(work, source, items, time_limit, memory_limit, language=language)
+    the container limits the harness gives it."""
+    runs = batch_ports(
+        work, source, items, cpu_time_limit, memory_limit, language=language
+    )
     if entry is not None:
-        document = json.loads((work / "inputs.json").read_text())
-        for each in document["batch"]:
-            each["inputs"]["entry"] = entry
-        (work / "inputs.json").write_text(json.dumps(document))
-    limits = container_limits(time_limit, memory_limit, len(items))
-    return by_run(run_image(work, limits))
+        for _, ports in runs:
+            ports["entry"] = entry
+    write_step(work, runs)
+    return by_run(run_image(work))
 
 
 @pytest.mark.parametrize("language", sorted(LANGUAGES))
@@ -195,12 +203,12 @@ def test_each_new_language_compiles_runs_and_reaches_every_limit(
     name, source, _ = LANGUAGES[language]
     work = tmp_path / "work"
     outputs = run_batch(run_image, work, {name: source}, language, ITEMS)
-    assert {run: found["outcome"] for run, found in outputs.items()} == {
-        "main-double": "accepted",
-        "main-wrong": "accepted",
+    assert {run: found["ended"] for run, found in outputs.items()} == {
+        "main-double": "finished",
+        "main-wrong": "finished",
         "main-spin": "time_limit",
         "main-grow": "memory_limit",
-        "main-crash": "runtime_error",
+        "main-crash": "crashed",
     }
     assert printed(work, outputs["main-double"]) == "42\n"
     assert printed(work, outputs["main-wrong"]) == "41\n"
@@ -224,20 +232,43 @@ def test_a_source_that_does_not_compile_is_a_compile_error_with_its_log(
     assert name in outputs["main-double"]["log"]
 
 
+def test_rust_compiles_in_the_edition_its_lock_names(
+    tmp_path: Path, run_image: RunImage
+) -> None:
+    """`gen` is a keyword from Rust 2024 on, so a program naming a variable
+    `gen` does not compile in 2024 but does in 2021, its compile not taken
+    from the cache of the other."""
+    source = {"main.rs": 'fn main() { let gen = 42; println!("{gen}"); }\n'}
+    said = {}
+    for edition in ("2024", "2021"):
+        work = tmp_path / edition
+        batch_inputs(work, source, [("main-gen", "")], 2.0, 128, language="rust")
+        path = work / "in/task/lock.json"
+        lock = json.loads(path.read_bytes())
+        (languages,) = lock["sets"]["task"].values()
+        languages["rust"]["asked"]["edition"] = edition
+        path.write_text(json.dumps(lock))
+        said[edition] = by_run(run_image(work))["main-gen"]
+    assert said["2024"]["outcome"] == "compile_error"
+    assert said["2021"]["outcome"] == "finished"
+    assert printed(tmp_path / "2021", said["2021"]) == "42\n"
+
+
 def test_a_folder_of_ruby_files_runs_from_the_named_entry(
     tmp_path: Path, run_image: RunImage
 ) -> None:
     """A script's folder is the program, laid out as given: the entry
     requires a file beside it by its relative path."""
     source = {
-        "main.rb": 'require_relative "lib/twice"\nputs twice($stdin.read.to_i)\n',
+        "main.rb": 'require_relative "lib/twice"\n'
+        'puts twice(File.read("/data/input").to_i)\n',
         "lib/twice.rb": "def twice(value) = value * 2\n",
     }
     work = tmp_path / "work"
     outputs = run_batch(
         run_image, work, source, "ruby", [("main-1", "21\n")], entry="main.rb"
     )
-    assert outputs["main-1"]["outcome"] == "accepted"
+    assert outputs["main-1"]["ended"] == "finished"
     assert printed(work, outputs["main-1"]) == "42\n"
 
 
@@ -246,7 +277,7 @@ package task
 
 import task.driver.twice
 
-fun main() = println(twice(readln().toInt()))
+fun main() = println(twice(java.io.File("/data/input").readText().trim().toInt()))
 """
 KOTLIN_DRIVER = """
 @file:JvmName("TestDriver")
@@ -263,7 +294,7 @@ static class Solution
 {
     static void Main()
     {
-        var value = int.Parse(System.Console.ReadLine()!);
+        var value = int.Parse(System.IO.File.ReadAllText("/data/input"));
         System.Console.WriteLine(Driver.Twice(value));
     }
 }
@@ -308,7 +339,7 @@ def test_a_folder_of_two_mains_runs_the_named_entrys(
         outputs = run_batch(
             run_image, work, source, language, [("main-1", "21\n")], entry=entry
         )
-        assert outputs["main-1"]["outcome"] == "accepted", outputs["main-1"]["log"]
+        assert outputs["main-1"]["ended"] == "finished", outputs["main-1"]["log"]
         assert printed(work, outputs["main-1"]) == said
 
 
@@ -351,7 +382,7 @@ def test_a_javascript_program_dropping_old_garbage_stays_within_its_memory(
     run to the end, where a heap past the box was killed as
     `memory_limit`. A heap that only grows reaches its limit, which V8
     ends by `SIGABRT`, `memory_limit` too."""
-    for source, outcome in ((GARBAGE, "accepted"), (HEAP, "memory_limit")):
+    for source, outcome in ((GARBAGE, "finished"), (HEAP, "memory_limit")):
         work = tmp_path / outcome
         outputs = run_batch(
             run_image,
@@ -359,11 +390,11 @@ def test_a_javascript_program_dropping_old_garbage_stays_within_its_memory(
             {"main.js": source},
             "javascript",
             [("main-1", "")],
-            time_limit=10,
+            cpu_time_limit=10,
             memory_limit=256,
         )
-        assert outputs["main-1"]["outcome"] == outcome
-        if outcome == "accepted":
+        assert outputs["main-1"]["ended"] == outcome
+        if outcome == "finished":
             assert printed(work, outputs["main-1"]) == "true\n"
 
 
@@ -543,9 +574,9 @@ def test_a_package_of_each_source_is_locked_placed_and_runs(
         source,
         language,
         [("main-1", "")],
-        time_limit=10,
+        cpu_time_limit=10,
         memory_limit=512,
         entry=entry,
     )
-    assert outputs["main-1"]["outcome"] == "accepted", outputs["main-1"]["log"]
+    assert outputs["main-1"]["ended"] == "finished", outputs["main-1"]["log"]
     assert printed(work, outputs["main-1"]).splitlines()[-1].strip() == last

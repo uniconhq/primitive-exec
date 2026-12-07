@@ -24,17 +24,20 @@ from support import (
     ISOLATE_LIMITS,
     NAME,
     ROOT,
-    SCHEMA_VERSION,
     SECRET,
     SIBLING_VERDICT,
     STEP_MEMORY_MB,
+    TASK,
     Check,
     RunImage,
     Spec,
+    Task,
     TestItem,
+    attach,
     by_run,
     facts_of,
     game,
+    write_step,
 )
 from support import (
     programs_batch_inputs as batch_inputs,
@@ -47,15 +50,18 @@ pytestmark = pytest.mark.image
 
 ENTRANT_CPP = """
 #include <bits/stdc++.h>
-int main(int argc, char** argv) {
-    std::string c = argv[1];
-    if (c == "leave") return 0;
+int main() {
+    std::string c;
+    std::ifstream("/data/args") >> c;
+    std::ofstream out("/pipes/to_judge");
+    std::ifstream in("/pipes/from_judge");
+    if (c == "hang-up") { in.get(); return 0; }
     int low = 1, high = 1000;
     for (;;) {
         int guess = (low + high) / 2;
-        std::cout << guess << std::endl;
+        out << guess << std::endl;
         std::string answer;
-        if (!(std::cin >> answer)) return 0;
+        if (!(in >> answer)) return 0;
         if (answer == "higher") low = guess + 1;
         else if (answer == "lower") high = guess - 1;
         else return 0;
@@ -65,49 +71,51 @@ int main(int argc, char** argv) {
 
 JUDGE_CPP = """
 #include <bits/stdc++.h>
-#include <unistd.h>
 static void put(const char* name, const std::string& value) {
-    std::ofstream(std::string(getenv("UNICON_REPORT")) + "/" + name) << value << "\\n";
+    std::ofstream(std::string("/box/out/") + name) << value << "\\n";
 }
-int main(int argc, char** argv) {
-    if (std::string(argv[1]) == "greet") {
-        usleep(300000);
+int main() {
+    std::string c;
+    std::ifstream("/data/args") >> c;
+    std::ofstream out("/pipes/to_entrant");
+    std::ifstream in("/pipes/from_entrant");
+    if (c == "greet") {
         std::string y(1 << 20, 'y');
-        fwrite(y.data(), 1, y.size(), stdout);
-        fflush(stdout);
+        out << y << std::flush;
     }
     int secret;
-    std::ifstream("secret") >> secret;
+    std::ifstream("/data/secret") >> secret;
     for (int guesses = 1; guesses <= 20; guesses++) {
         int guess;
-        if (!(std::cin >> guess)) {
+        if (!(in >> guess)) {
             put("message", "the program stopped guessing");
-            put("verdict", "1");
+            put("verdict", "wrong_answer");
             return 0;
         }
         if (guess == secret) {
             put("message", "found");
             put("guesses", std::to_string(guesses));
-            put("verdict", "0");
-            std::cout << "correct" << std::endl;
+            put("verdict", "accepted");
+            out << "correct" << std::endl;
             return 0;
         }
-        std::cout << (guess < secret ? "higher" : "lower") << std::endl;
+        out << (guess < secret ? "higher" : "lower") << std::endl;
     }
     put("message", "too many guesses");
-    put("verdict", "1");
+    put("verdict", "wrong_answer");
     return 0;
 }
 """
 """A native judge, which `SIGPIPE` kills as it kills most: `greet` writes
-1 MB before it reads, and `plain` reads first."""
+1 MB before it reads, and `plain` reads first. The native entrant
+`hang-up` reads one byte and leaves."""
 
 
 def test_the_guessing_game_through_the_image(
     tmp_path: Path, run_image: RunImage, programs_check: Check
 ) -> None:
     """The inputs and the outputs are the contract's, each program's facts
-    and the judge's reports `<name>.<fact>`, and `facts` the file of
+    and the judge's values `<name>.<fact>`, and `facts` the file of
     them."""
     work = tmp_path / "work"
     items: list[TestItem] = [
@@ -116,21 +124,24 @@ def test_the_guessing_game_through_the_image(
         ("main-slow", game("slow"), GAME_LINKS),
     ]
     batch_inputs(work, items)
-    programs_check(json.loads((work / "inputs.json").read_text()), "inputs_file")
     result = run_image(work, container_limits(items))
     programs_check(
         result,
         "outputs_file",
-        {"entrant": frozenset(), "judge": frozenset(GUESSES["reports"])},
+        {"entrant": frozenset(), "judge": frozenset(GUESSES["values"])},
     )
     outputs = by_run(result)
     assert outputs["main-guess"]["judge.guesses"] == 10
+    assert outputs["main-guess"]["judge.verdict"] == "accepted"
     assert outputs["main-guess"]["entrant.ended"] == "finished"
-    assert outputs["main-wrong"]["entrant.ended"] in ("finished", "runtime_error")
+    assert outputs["main-wrong"]["entrant.ended"] in ("finished", "crashed")
     assert outputs["main-slow"]["entrant.ended"] == "time_limit"
     assert outputs["main-slow"]["judge.stopped_by"] == "entrant"
+    assert outputs["main-slow"]["judge.values_error"] == (
+        "it did not finish but was stopped when entrant ended"
+    )
     facts = facts_of(work, outputs["main-wrong"])
-    assert facts["judge"]["verdict"] == "1"
+    assert facts["judge"]["values"]["verdict"] == "wrong_answer"
     assert outputs["main-slow"]["facts"] == {"file": "out/3/facts.json"}
 
 
@@ -146,8 +157,8 @@ def test_native_programs_compile_and_play(tmp_path: Path, run_image: RunImage) -
                 JUDGE_CPP,
                 judge_case,
                 language="cpp",
-                time_limit=2,
-                files=SECRET,
+                cpu_time_limit=2,
+                data=SECRET,
                 manifest=GUESSES,
             ),
         }
@@ -155,13 +166,13 @@ def test_native_programs_compile_and_play(tmp_path: Path, run_image: RunImage) -
     work = tmp_path / "work"
     items: list[TestItem] = [
         ("main-guess", pair("guess", "plain"), GAME_LINKS),
-        ("main-leave", pair("leave", "greet"), GAME_LINKS),
+        ("main-hang-up", pair("hang-up", "greet"), GAME_LINKS),
     ]
     batch_inputs(work, items)
     outputs = by_run(run_image(work, container_limits(items)))
     assert outputs["main-guess"]["entrant.log"] == ""
     assert outputs["main-guess"]["judge.guesses"] == 10
-    left = facts_of(work, outputs["main-leave"])
+    left = facts_of(work, outputs["main-hang-up"])
     assert left["entrant"]["ended"] == "finished"
     assert left["judge"]["signal"] == "SIGPIPE"
     assert left["judge"]["ended_at"] >= left["entrant"]["ended_at"]
@@ -171,23 +182,16 @@ def test_programs_the_container_cannot_hold_together_are_an_error_of_the_step(
     tmp_path: Path, run_image: RunImage
 ) -> None:
     """Two programs of 512 MB each, side by side, with their copies and the
-    step's own room, do not fit a step of 1216 MB, the compile box's and the
+    step's own room, do not fit a step of 1088 MB, the compile box's and the
     step's own: exec says so before any program runs, rather than leave the
     step's limit to kill one and be read as its own memory limit."""
     played = game("guess", entrant_memory_limit=512, judge_memory_limit=512)
     items: list[TestItem] = [("main-1", played, GAME_LINKS)]
     batch_inputs(tmp_path / "work", items)
-    limits = container_limits(items) | {"memory_mb": 1216}
+    limits = container_limits(items) | {"memory_mb": 1088}
     result = run_image(tmp_path / "work", limits)
     assert result["error"].startswith("the run main-1 needs 1025 MB")
-    assert "step's 1216 MB leaves 1024 MB" in result["error"]
-
-
-EXEC_LIMITS = {"time_ms": 13000, "cpu_ms": 13000, "memory_mb": 1264, "pids": 160}
-"""What the harness gives an exec step running the verdict script per item,
-by exec's `limits_from`, under the workflow's time limit of 5 s and 64 MB;
-`ONCE_TIME_MS` is added once for the batch."""
-ONCE_TIME_MS = 40000
+    assert "step's 1088 MB leaves 1024 MB" in result["error"]
 
 
 def verdicts(
@@ -201,61 +205,55 @@ def verdicts(
     return its outputs.json."""
     manifest = yaml.safe_load((SIBLING_VERDICT / "program.yaml").read_text())
     work = tmp_path / f"exec-{len(list(tmp_path.glob('exec-*')))}"
-    (work / "in" / "verdict").mkdir(parents=True)
-    (work / "in" / "verdict" / "verdict.py").write_text(script)
-    (work / "in" / "manifest.json").write_text(json.dumps(manifest))
-    batch = []
+    task = work / TASK
+    (task / "verdict").mkdir(parents=True)
+    (task / "verdict" / "verdict.py").write_text(script)
+    (task / "program.yaml").write_text(json.dumps(manifest))
+    runs = []
     for number, (run, content) in enumerate(facts, 1):
-        (work / "in" / str(number)).mkdir()
-        (work / "in" / str(number) / "facts").write_bytes(content)
-        inputs = {
-            "source": {"folder": "in/verdict"},
+        (task / str(number)).mkdir()
+        (task / str(number) / "facts").write_bytes(content)
+        ports = {
+            "program": [Task("verdict/")],
             "language": "python",
-            "manifest": {"file": "in/manifest.json"},
-            "time_limit": 5,
+            "manifest": Task("program.yaml"),
+            "cpu_time_limit": 5,
             "memory_limit": 64,
-            "files": {"files": {"facts": {"file": f"in/{number}/facts"}}},
+            "data": {"facts": Task(f"{number}/facts")},
         }
-        batch.append({"run": run, "inputs": inputs})
-    document = {"schema_version": SCHEMA_VERSION, "batch": batch}
-    from toolchains import attach
-
-    attach(work, document)
-    (work / "inputs.json").write_text(json.dumps(document))
-    count = len(facts)
-    limits = {
-        name: value * count if name.endswith("_ms") else value
-        for name, value in EXEC_LIMITS.items()
-    }
-    limits["time_ms"] += ONCE_TIME_MS
-    return run_image(work, limits | {"output_mb": 64})
+        runs.append((run, ports))
+    attach(work, runs)
+    write_step(work, runs)
+    return run_image(work)
 
 
 def test_interactive_v1_judges_through_both_forms(
     tmp_path: Path, run_image: RunImage
 ) -> None:
-    """interact plays each game, and the verdict script, compiled and run by
-    exec given its manifest and the facts, gives the verdict
-    `unicon/interactive@v3` promises: the judge's `0` or `1`, the entrant's
-    limit, and the entrant's crash or a wrong answer for an entrant that
-    left; a judge's `0` however it ended once the entrant had, by
-    `SIGPIPE` or a raised error; and a judge that crashed, or raised with no
-    verdict, is an error of the step."""
+    """interact plays each game, and for each whose judge finished the
+    verdict script, compiled and run by exec given its manifest and the
+    facts, finishes with its verdict and score: the judge's `accepted` or
+    `wrong_answer`, a wrong answer for an entrant that left, and
+    `runtime_error` for an entrant that crashed after the judge accepted.
+    A judge that did not finish, stopped for the entrant's limit, killed by
+    `SIGPIPE`, raising or crashing, gives `judge.values_error`, and the
+    forge stops the run there, so the script never reads it."""
     folder = Path(os.environ.get("VERDICT_SCRIPT", SIBLING_VERDICT))
     if not (folder / "verdict.py").is_file():
         pytest.skip("no verdict script; set VERDICT_SCRIPT to its folder")
     script = (folder / "verdict.py").read_text()
+    right, wrong = "accepted", "wrong_answer"
     expected = {
-        "main-guess": (game("guess"), "accepted"),
-        "main-wrong": (game("wrong"), "wrong_answer"),
-        "main-slow": (game("slow"), "time_limit"),
-        "main-grow": (game("grow", entrant_memory_limit=48), "memory_limit"),
-        "main-leave": (game("leave", "pipe"), "wrong_answer"),
-        "main-fail": (game("fail", "pipe"), "runtime_error"),
-        "main-raise": (game("leave", "pipe-python"), None),
-        "main-farewell": (game("guess", "farewell"), "accepted"),
-        "main-farewell-native": (game("guess", "farewell-native"), "accepted"),
-        "main-crash": (game("guess", "crash"), None),
+        "main-guess": (game("guess"), right),
+        "main-wrong": (game("wrong"), wrong),
+        "main-leave": (game("leave"), wrong),
+        "main-crash": (game("crash"), "runtime_error"),
+        "main-slow": (game("slow"), None),
+        "main-grow": (game("grow", entrant_memory_limit=48), None),
+        "main-hang-up": (game("hang-up", "pipe"), None),
+        "main-raise": (game("hang-up", "pipe-python"), None),
+        "main-farewell": (game("guess", "farewell"), None),
+        "main-judge-crash": (game("guess", "crash"), None),
     }
     work = tmp_path / "work"
     items: list[TestItem] = [
@@ -266,19 +264,21 @@ def test_interactive_v1_judges_through_both_forms(
     facts = {
         run: (work / outputs[run]["facts"]["file"]).read_bytes() for run in expected
     }
-
-    judged = [(run, facts[run]) for run, (_, outcome) in expected.items() if outcome]
-    result = by_run(verdicts(tmp_path, run_image, script, judged))
-    assert {run: result[run]["outcome"] for run in result} == {
-        run: outcome for run, (_, outcome) in expected.items() if outcome
+    assert {run for run in expected if "judge.values_error" in outputs[run]} == {
+        run for run, (_, verdict) in expected.items() if not verdict
     }
-    assert result["main-guess"]["message"] == "found"
-    assert result["main-wrong"]["message"] == "too many guesses"
-    assert result["main-guess"]["extras"] == {"folder": "out/1/extras"}
 
-    for run in [run for run, (_, outcome) in expected.items() if not outcome]:
-        faulted = verdicts(tmp_path, run_image, script, [(run, facts[run])])
-        assert "did not judge" in faulted["error"], run
+    judged = [(run, facts[run]) for run, (_, verdict) in expected.items() if verdict]
+    result = by_run(verdicts(tmp_path, run_image, script, judged))
+    assert {run: result[run]["ended"] for run in result} == {
+        run: "finished" for run, (_, verdict) in expected.items() if verdict
+    }
+    assert {run: result[run]["verdict"] for run in result} == {
+        run: verdict for run, (_, verdict) in expected.items() if verdict
+    }
+    assert {run: result[run]["score"] for run in result} == {
+        run: int(verdict == right) for run, (_, verdict) in expected.items() if verdict
+    }
 
 
 def test_on_root_docker_the_image_refuses_to_start(

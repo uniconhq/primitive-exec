@@ -14,13 +14,14 @@ import re
 import resource
 import signal
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from exec import box, inputs, programs, report, shared
-from exec.main import main
+from exec.compile.environment import LockedSet
 from support import (
     BOX_USERS,
     ENTRANT,
@@ -28,13 +29,19 @@ from support import (
     NOTES,
     SECRET,
     STEP_MEMORY_MB,
+    TASK,
     Programs,
     Spec,
+    Task,
     TestItem,
     by_run,
     declaration,
     facts_of,
     game,
+    prepared,
+    stepped,
+    write_lock,
+    write_step,
 )
 from support import (
     PROGRAMS_PROGRAM as PROGRAM,
@@ -42,10 +49,9 @@ from support import (
 from support import (
     programs_batch_inputs as batch_inputs,
 )
-from toolchains import attach
 
 IN_BOXES = os.environ.get("UNICON_TESTS_IN_BOXES") == "1"
-EXEC_OUTCOMES = ("time_limit", "memory_limit", "output_limit", "runtime_error")
+EXEC_OUTCOMES = ("time_limit", "memory_limit", "output_limit", "crashed")
 
 
 @pytest.fixture
@@ -86,7 +92,7 @@ def run(boxes: None, tmp_path: Path) -> Any:
     def batch(items: list[TestItem]) -> Batch:
         work = tmp_path / f"work-{next(count)}"
         batch_inputs(work, items)
-        assert main(["interact", str(work)]) == 0
+        assert stepped(work) == 0
         document: dict[str, Any] = json.loads(
             (work / "outputs.json").read_text(encoding="utf-8")
         )
@@ -99,7 +105,7 @@ def one(run: Any, programs: Programs, links: list[str]) -> dict[str, dict[str, A
     """Run one item and return its facts, checking its outcome."""
     done = run([("main-1", programs, links)])
     assert "error" not in done.document, done.document
-    assert done.outputs["main-1"]["outcome"] == "accepted"
+    assert done.outputs["main-1"]["outcome"] == "finished"
     facts: dict[str, dict[str, Any]] = done.facts("main-1")
     return facts
 
@@ -113,10 +119,10 @@ def program(args: str, **options: Any) -> Spec:
 
 
 def test_the_guessing_game_correct_wrong_and_too_slow(run: Any) -> None:
-    """One batch, three items: a right entrant is the judge's `0` with its
-    reports as outputs; a wrong one the judge's `1`; a slow one over its time
+    """One batch, three items: a right entrant is the judge's `accepted` with its
+    values as outputs; a wrong one the judge's `wrong_answer`; a slow one over its time
     limit, which stops the judge before it reads the entrant gone, so the
-    judge judges nothing."""
+    judge gives no values, only why."""
     done = run(
         [
             ("main-guess", game("guess"), GAME_LINKS),
@@ -126,18 +132,22 @@ def test_the_guessing_game_correct_wrong_and_too_slow(run: Any) -> None:
     )
     outputs = done.outputs
     right = done.facts("main-guess")
-    assert right["judge"]["verdict"] == "0"
-    assert right["judge"]["message"] == "found"
-    assert right["judge"]["reports"] == {"guesses": 10}
+    assert right["judge"]["values"] == {
+        "verdict": "accepted",
+        "message": "found",
+        "guesses": 10,
+    }
     assert right["entrant"]["ended"] == "finished"
     assert outputs["main-guess"]["judge.guesses"] == 10
+    assert outputs["main-guess"]["judge.verdict"] == "accepted"
     assert outputs["main-guess"]["entrant.ended"] == "finished"
     assert outputs["main-guess"]["facts"] == {"file": "out/1/facts.json"}
 
     wrong = done.facts("main-wrong")
-    assert wrong["judge"]["verdict"] == "1"
-    assert wrong["judge"]["message"] == "too many guesses"
-    assert "reports" not in wrong["judge"]
+    assert wrong["judge"]["values"] == {
+        "verdict": "wrong_answer",
+        "message": "too many guesses",
+    }
     assert "judge.guesses" not in outputs["main-wrong"]
 
     slow = done.facts("main-slow")
@@ -145,25 +155,32 @@ def test_the_guessing_game_correct_wrong_and_too_slow(run: Any) -> None:
     assert slow["entrant"]["time_ms"] >= 1000
     assert "stopped_by" not in slow["entrant"]
     assert slow["judge"]["stopped_by"] == "entrant"
-    assert slow["judge"]["ended"] == "runtime_error"
+    assert slow["judge"]["ended"] == "crashed"
     assert slow["judge"]["signal"] == "SIGKILL"
-    assert "verdict" not in slow["judge"]
+    assert "values" not in slow["judge"]
+    stopped = "it did not finish but was stopped when entrant ended"
+    assert slow["judge"]["values_error"] == stopped
+    assert outputs["main-slow"]["judge.values_error"] == stopped
+    assert outputs["main-slow"]["outcome"] == "finished"
     assert slow["judge"]["ended_at"] >= slow["entrant"]["ended_at"]
 
 
 def test_an_entrant_that_leaves_early_is_judged_by_the_judge(run: Any) -> None:
     facts = one(run, game("leave"), GAME_LINKS)
     assert facts["entrant"]["ended"] == "finished"
-    assert facts["judge"]["verdict"] == "1"
-    assert facts["judge"]["message"] == "the program stopped guessing"
+    assert facts["judge"]["values"]["verdict"] == "wrong_answer"
+    assert facts["judge"]["values"]["message"] == "the program stopped guessing"
     assert facts["judge"]["ended_at"] >= facts["entrant"]["ended_at"]
 
 
 def test_a_judge_that_crashes_judges_nothing(run: Any) -> None:
     facts = one(run, game("guess", "crash"), GAME_LINKS)
     judge = facts["judge"]
-    assert judge["ended"] == "runtime_error"
-    assert "verdict" not in judge and "stopped_by" not in judge
+    assert judge["ended"] == "crashed"
+    assert "values" not in judge and "stopped_by" not in judge
+    assert (
+        judge["values_error"] == "it did not finish but crashed or exited with an error"
+    )
     assert "signal" not in judge
     assert facts["entrant"]["ended"] == "finished"
     assert judge["ended_at"] < facts["entrant"]["ended_at"]
@@ -181,7 +198,7 @@ def test_a_judge_that_crashes_always_ends_before_the_entrant_it_let_go(
     assert "error" not in done.document, done.document
     for name, _, _ in items:
         facts = done.facts(name)
-        assert facts["judge"]["ended"] == "runtime_error"
+        assert facts["judge"]["ended"] == "crashed"
         assert facts["entrant"]["ended"] == "finished"
         assert facts["judge"]["ended_at"] < facts["entrant"]["ended_at"], name
 
@@ -197,7 +214,7 @@ def test_a_judge_over_its_own_memory_stops_the_entrant(run: Any) -> None:
 
 def test_a_judge_over_its_own_time_stops_the_entrant(run: Any) -> None:
     programs = game("sleep")
-    programs["judge"] = Spec(PROGRAM, "spin", time_limit=0.5, manifest=NOTES)
+    programs["judge"] = Spec(PROGRAM, "spin", cpu_time_limit=0.5, manifest=NOTES)
     facts = one(run, programs, GAME_LINKS)
     assert facts["judge"]["ended"] == "time_limit"
     assert facts["judge"]["time_ms"] >= 500
@@ -205,57 +222,80 @@ def test_a_judge_over_its_own_time_stops_the_entrant(run: Any) -> None:
 
 
 @pytest.mark.parametrize(
-    ("entrant", "judge", "verdict"),
-    [("leave", "pipe", None), ("fail", "pipe", None), ("fail", "judge-pipe", "1")],
+    ("entrant", "judge"),
+    [
+        ("hang-up", "pipe"),
+        ("hang-up-fail", "pipe"),
+        ("hang-up-fail", "judge-pipe"),
+    ],
 )
 def test_a_judge_killed_by_the_closed_pipe_ends_after_the_entrant(
-    run: Any, entrant: str, judge: str, verdict: str | None
+    run: Any, entrant: str, judge: str
 ) -> None:
     """A native judge writing to an entrant that has ended dies of `SIGPIPE`,
     and only once interact has seen the entrant end: the fact that tells it
-    from a judge that crashed on its own. A verdict written first stands."""
+    from a judge that crashed on its own. A verdict written first is not
+    read, as the judge did not finish."""
     facts = one(run, game(entrant, judge), GAME_LINKS)
-    assert facts["judge"]["ended"] == "runtime_error"
+    assert facts["judge"]["ended"] == "crashed"
     assert facts["judge"]["signal"] == "SIGPIPE"
     assert facts["judge"]["ended_at"] >= facts["entrant"]["ended_at"]
-    assert facts["judge"].get("verdict") == verdict
+    assert "values" not in facts["judge"]
+    assert (
+        facts["judge"]["values_error"]
+        == "it did not finish but crashed or exited with an error"
+    )
     assert facts["entrant"]["ended"] == (
-        "finished" if entrant == "leave" else "runtime_error"
+        "finished" if entrant == "hang-up" else "crashed"
     )
 
 
 @pytest.mark.parametrize(
-    ("entrant", "judge", "said", "verdict"),
+    ("entrant", "judge", "said"),
     [
-        ("leave", "pipe-python", None, None),
-        ("guess", "farewell", None, "0"),
-        ("guess", "farewell-native", "SIGPIPE", "0"),
+        ("hang-up", "pipe-python", None),
+        ("guess", "farewell", None),
+        ("guess", "farewell-native", "SIGPIPE"),
     ],
 )
-def test_a_judge_that_writes_to_an_entrant_that_left_keeps_its_verdict(
-    run: Any, entrant: str, judge: str, said: str | None, verdict: str | None
+def test_a_judge_that_writes_to_an_entrant_that_left_ends_after_it(
+    run: Any, entrant: str, judge: str, said: str | None
 ) -> None:
     """A Python judge writing to an entrant that has ended raises and exits
     1, with no signal, and a native one dies of `SIGPIPE`; either ends after
-    the entrant, and its report is read though it did not finish, so a
-    verdict written first is in its facts."""
+    the entrant and gives no values, though it wrote a verdict first."""
     facts = one(run, game(entrant, judge), GAME_LINKS)
-    assert facts["judge"]["ended"] == "runtime_error"
+    assert facts["judge"]["ended"] == "crashed"
     assert facts["judge"].get("signal") == said
     assert facts["judge"]["ended_at"] >= facts["entrant"]["ended_at"]
-    assert facts["judge"].get("verdict") == verdict
+    assert "values" not in facts["judge"]
+    assert (
+        facts["judge"]["values_error"]
+        == "it did not finish but crashed or exited with an error"
+    )
     assert facts["entrant"]["ended"] == "finished"
 
 
-def test_a_verdict_written_before_a_stop_stands(run: Any) -> None:
-    """A judge that wrote a `1` and waits is stopped for the entrant's limit,
-    and its whole report is read: the verdict script's rule 2."""
-    facts = one(run, game("sleep", "judge-wait", entrant_time_limit=0.5), GAME_LINKS)
+@pytest.mark.parametrize("stops_others", [False, True])
+def test_a_program_stopped_gives_no_values(run: Any, stops_others: bool) -> None:
+    """A judge that wrote a `wrong_answer` and waits is stopped for the
+    entrant's limit, whether or not it stops the others: it did not finish,
+    so none of its values are read and `judge.values_error` says why, and
+    the step still succeeds."""
+    programs = game("sleep", "judge-wait", entrant_time_limit=0.5)
+    programs["judge"] = replace(programs["judge"], stops_others=stops_others)
+    done = run([("main-1", programs, GAME_LINKS)])
+    facts = done.facts("main-1")
+    outputs = done.outputs["main-1"]
     assert facts["entrant"]["ended"] == "time_limit"
     assert facts["entrant"]["stopped_by"] == "wall_clock"
     assert facts["judge"]["stopped_by"] == "entrant"
-    assert facts["judge"]["verdict"] == "1"
-    assert facts["judge"]["message"] == "no"
+    assert "values" not in facts["judge"]
+    stopped = "it did not finish but was stopped when entrant ended"
+    assert facts["judge"]["values_error"] == stopped
+    assert outputs["judge.values_error"] == stopped
+    assert "judge.verdict" not in outputs
+    assert outputs["outcome"] == "finished"
 
 
 def test_a_program_that_never_flushes_ends_at_its_wall_clock(run: Any) -> None:
@@ -267,16 +307,25 @@ def test_a_program_that_never_flushes_ends_at_its_wall_clock(run: Any) -> None:
     entrant = facts["entrant"]
     assert entrant["ended"] == "time_limit"
     assert entrant["stopped_by"] == "wall_clock"
-    assert entrant["time_ms"] == 500
+    assert entrant["time_ms"] < 500
     assert 2000 <= entrant["ended_at"] < 4000
     assert facts["judge"]["stopped_by"] == "entrant"
-    assert "verdict" not in facts["judge"]
+    assert "values" not in facts["judge"]
 
 
-def test_a_judge_may_name_an_outcome_as_its_verdict(run: Any) -> None:
-    facts = one(run, game("guess", "word"), GAME_LINKS)
-    assert facts["judge"]["verdict"] == "time_limit"
-    assert facts["judge"]["message"] == "too slow"
+def test_an_outcome_value_it_does_not_list_is_a_values_error(run: Any) -> None:
+    """The judge's verdict is an outcome of `accepted` or `wrong_answer`;
+    a judge that finished writing `time_limit` gives no values, and the
+    step still succeeds."""
+    done = run([("main-1", game("guess", "word"), GAME_LINKS)])
+    facts = done.facts("main-1")
+    outputs = done.outputs["main-1"]
+    error = "its verdict is 'time_limit', not one of accepted, wrong_answer"
+    assert facts["judge"]["ended"] == "finished"
+    assert facts["judge"]["values_error"] == error
+    assert "values" not in facts["judge"]
+    assert outputs["judge.values_error"] == error
+    assert outputs["outcome"] == "finished"
 
 
 # Stopping.
@@ -286,7 +335,7 @@ def test_a_judge_may_name_an_outcome_as_its_verdict(run: Any) -> None:
     ("case", "limits", "ended"),
     [
         ("grow", {"memory_limit": 32}, "memory_limit"),
-        ("spin", {"time_limit": 0.3}, "time_limit"),
+        ("spin", {"cpu_time_limit": 0.3}, "time_limit"),
         ("flood", {}, "output_limit"),
     ],
 )
@@ -296,14 +345,14 @@ def test_a_program_over_its_limit_stops_the_others(
     programs = {
         "a": program("sleep"),
         "over": program(case, **limits),
-        "c": program("sleep", time_limit=5),
+        "c": program("sleep", cpu_time_limit=5),
     }
     facts = one(run, programs, [])
     assert facts["over"]["ended"] == ended
     assert "stopped_by" not in facts["over"]
     for name in ("a", "c"):
         assert facts[name]["stopped_by"] == "over"
-        assert facts[name]["ended"] == "runtime_error"
+        assert facts[name]["ended"] == "crashed"
         assert facts[name]["signal"] == "SIGKILL"
         assert facts[name]["ended_at"] >= facts["over"]["ended_at"]
         assert facts[name]["ended_at"] < 2500
@@ -312,7 +361,7 @@ def test_a_program_over_its_limit_stops_the_others(
 def test_stops_others_stops_them_however_it_ends(run: Any) -> None:
     programs = {
         "a": program("leave", stops_others=True),
-        "b": program("sleep", time_limit=5),
+        "b": program("sleep", cpu_time_limit=5),
     }
     facts = one(run, programs, [])
     assert facts["a"]["ended"] == "finished"
@@ -328,21 +377,7 @@ def test_a_program_ending_without_stops_others_leaves_the_others(run: Any) -> No
     facts = one(run, programs, ["a -> b"])
     assert "stopped_by" not in facts["b"]
     assert facts["b"]["ended"] == "finished"
-    assert facts["b"]["message"] == ""
-
-
-def test_a_program_that_cannot_start_is_a_runtime_error_and_others_run(
-    run: Any,
-) -> None:
-    programs = {
-        "a": program("say \0"),
-        "b": program("end", manifest=NOTES),
-    }
-    facts = one(run, programs, ["a -> b"])
-    assert facts["a"]["ended"] == "runtime_error"
-    assert facts["a"]["ended_at"] == 0
-    assert facts["a"]["time_ms"] == 0
-    assert facts["b"]["message"] == ""
+    assert facts["b"]["values"]["message"] == ""
 
 
 # Links.
@@ -350,7 +385,7 @@ def test_a_program_that_cannot_start_is_a_runtime_error_and_others_run(
 
 def test_a_pair(run: Any) -> None:
     programs = {"a": program("say hello"), "b": program("end", manifest=NOTES)}
-    assert one(run, programs, ["a -> b"])["b"]["message"] == "hello"
+    assert one(run, programs, ["a -> b"])["b"]["values"]["message"] == "hello"
 
 
 def test_a_chain_of_three(run: Any) -> None:
@@ -359,7 +394,7 @@ def test_a_chain_of_three(run: Any) -> None:
         "b": program("add 2"),
         "c": program("end", manifest=NOTES),
     }
-    assert one(run, programs, ["a -> b", "b -> c"])["c"]["message"] == "1 2"
+    assert one(run, programs, ["a -> b", "b -> c"])["c"]["values"]["message"] == "1 2"
 
 
 def test_a_ring(run: Any) -> None:
@@ -369,13 +404,13 @@ def test_a_ring(run: Any) -> None:
         "c": program("add z"),
     }
     facts = one(run, programs, ["a -> b", "b -> c", "c -> a"])
-    assert facts["a"]["message"] == "x y z"
+    assert facts["a"]["values"]["message"] == "x y z"
 
 
-def test_links_past_the_first_are_named_pipes(run: Any) -> None:
-    """A program's first link each way is its standard stream, and each
-    further one a named pipe in its folder, linked from its working
-    directory; nothing else is there."""
+def test_each_link_is_a_pipe_file_each_way(run: Any) -> None:
+    """Every link is a pipe under `/pipes`, `to_<reader>` for its writer and
+    `from_<writer>` for its reader, however many a program has; its working
+    directory holds none."""
     programs = {
         "x": program("hub", manifest=NOTES),
         "y": program("add d"),
@@ -383,47 +418,79 @@ def test_links_past_the_first_are_named_pipes(run: Any) -> None:
     }
     links = ["x -> z", "x -> y", "z -> x", "y -> x"]
     facts = one(run, programs, links)
-    pipes = "['from_y', 'to_y']"
-    assert facts["x"]["message"] == f"{pipes} {pipes} ['a c', 'b d']"
+    pipes = "['from_y', 'from_z', 'to_y', 'to_z']"
+    assert facts["x"]["values"]["message"] == f"[] {pipes} ['a c', 'b d']"
+    for name in ("y", "z"):
+        assert facts[name]["ended"] == "finished"
+
+
+def test_a_pipe_opened_after_the_other_program_left_does_not_wait(run: Any) -> None:
+    """A program opening its pipes once the program at the other end has
+    ended reads what was left and then the end, and its write fails, rather
+    than waiting until its wall clock."""
+    programs = {"a": program("say hi"), "b": program("late 1", manifest=NOTES)}
+    facts = one(run, programs, ["a -> b", "b -> a"])
+    assert facts["b"]["ended"] == "finished"
+    assert facts["b"]["values"]["message"] == "['hi\\n'] ['EPIPE']"
+    assert facts["b"]["ended_at"] < 2500
+
+
+def test_a_box_holds_only_its_own_ends_of_its_pipes(run: Any) -> None:
+    programs = {
+        "a": program("fds", manifest=NOTES, stops_others=True),
+        "b": program("sleep"),
+        "c": program("sleep"),
+    }
+    facts = one(run, programs, ["a -> b", "b -> a", "b -> c", "c -> b"])
+    assert json.loads(facts["a"]["values"]["message"]) == ["pipe:", "pipe:"]
+
+
+def test_standard_input_is_empty(run: Any) -> None:
+    """A program's standard input is empty, even beside data named `stdin`."""
+    programs = {
+        "a": program("stdin", manifest=NOTES, data={"stdin": b"hidden\n"}),
+        "b": program("say hi"),
+    }
+    facts = one(run, programs, ["b -> a"])
+    assert facts["a"]["values"]["message"] == "'' True"
 
 
 def test_a_program_reads_no_other_programs_files(run: Any) -> None:
     """The other box's folder is not in this one, no process of the other
-    box is to be seen, and this program's own links cannot be opened the
-    other way through `/proc/self/fd`, so it cannot read what it writes
-    or write what it reads."""
+    box is to be seen, and neither its pipe nor its standard output can be
+    opened the other way through `/proc/self/fd`, so it cannot write what
+    it reads or read what it writes."""
     programs = {
-        "secret": program("secret", files=SECRET),
+        "secret": program("secret", data=SECRET),
         "pry": program("pry 0", manifest=NOTES, stops_others=True),
     }
     facts = one(run, programs, ["secret -> pry", "pry -> secret"])
-    seen = json.loads(facts["pry"]["message"])
+    seen = json.loads(facts["pry"]["values"]["message"])
     assert seen["found"] == ["ENOENT", "EACCES", "EACCES"], seen
     assert seen["seen"] <= 1, seen
     assert "done" not in seen["tried"], seen
     assert facts["secret"]["stopped_by"] == "pry"
 
 
-def test_a_named_pipe_opens_only_the_way_it_runs(run: Any) -> None:
+def test_a_link_opens_only_the_way_it_runs(run: Any) -> None:
     programs = {
         "a": program("pipe-ways", manifest=NOTES, stops_others=True),
         "b": program("sleep"),
         "c": program("sleep"),
     }
     facts = one(run, programs, ["a -> c", "a -> b", "c -> a", "b -> a"])
-    assert facts["a"]["message"] == "['EACCES', 'EACCES', 'EROFS']"
+    assert facts["a"]["values"]["message"] == "['EACCES', 'EACCES', 'EPERM']"
 
 
-def test_a_standard_stream_cannot_be_reopened(run: Any) -> None:
-    """A first link each way is an anonymous pipe, root's, so a program
-    cannot change its standard output's mode or reopen either standard
-    stream the other way through `/proc/self/fd`."""
+def test_standard_output_cannot_be_reopened(run: Any) -> None:
+    """Standard output is an anonymous pipe, root's, so a program cannot
+    change its mode or reopen it for reading through `/proc/self/fd`."""
     programs = {
         "a": program("streams", manifest=NOTES, stops_others=True),
         "b": program("sleep"),
     }
     facts = one(run, programs, ["a -> b", "b -> a"])
-    assert json.loads(facts["a"]["message"]) == ["EPERM", "EACCES", "EACCES"]
+    assert json.loads(facts["a"]["values"]["message"]) == ["EPERM", "EACCES"]
 
 
 # Boxes.
@@ -437,7 +504,7 @@ def test_each_box_has_its_own_tmpfs(run: Any) -> None:
         "b": program("free 40", manifest=NOTES, stops_others=True),
     }
     facts = one(run, programs, ["a -> b"])
-    message = facts["b"]["message"]
+    message = facts["b"]["values"]["message"]
     assert facts["b"]["ended"] == "finished", facts
     free = int(message.split()[1])
     assert free >= 50, message
@@ -453,7 +520,7 @@ def test_memory_is_charged_only_to_its_own_box(run: Any) -> None:
     facts = one(run, programs, ["big -> small"])
     assert facts["big"]["memory_kb"] >= 100 * 1024
     assert facts["small"]["memory_kb"] < 32 * 1024
-    assert facts["small"]["message"] == "small"
+    assert facts["small"]["values"]["message"] == "small"
 
 
 def test_a_program_over_its_own_memory_is_charged_only_its_own(run: Any) -> None:
@@ -464,7 +531,7 @@ def test_a_program_over_its_own_memory_is_charged_only_its_own(run: Any) -> None
     facts = one(run, programs, ["hold -> grow"])
     assert facts["grow"]["ended"] == "memory_limit"
     assert facts["grow"]["memory_kb"] <= 49 * 1024
-    assert facts["hold"]["ended"] == "runtime_error"
+    assert facts["hold"]["ended"] == "crashed"
     assert facts["hold"]["stopped_by"] == "grow"
     assert 30 * 1024 <= facts["hold"]["memory_kb"] < 48 * 1024
 
@@ -476,7 +543,7 @@ def test_each_item_has_fresh_boxes(run: Any) -> None:
             ("main-2", {"a": program("find-tmp", manifest=NOTES)}, []),
         ]
     )
-    assert done.facts("main-2")["a"]["message"] == "[] []"
+    assert done.facts("main-2")["a"]["values"]["message"] == "[] []"
     assert done.outputs["main-2"]["facts"] == {"file": "out/2/facts.json"}
 
 
@@ -487,7 +554,7 @@ def test_eight_programs_run_side_by_side(run: Any) -> None:
     links = [f"{writer} -> {names[-1]}" for writer in names[:-1]]
     facts = one(run, programs, links)
     assert len(facts) == 8
-    assert facts[names[-1]]["message"] == "1"
+    assert facts[names[-1]]["values"]["message"] == "1"
 
 
 # The box's walls, copied from exec.
@@ -511,7 +578,7 @@ def test_too_many_files_in_a_tmpfs_is_over_the_memory_limit(
     `memory_limit`."""
     # Reach the inode cap before the CPU cap, as the single-program case does.
     facts = one(
-        run, {"a": program(f"many-at {folder}", time_limit=4, memory_limit=256)}, []
+        run, {"a": program(f"many-at {folder}", cpu_time_limit=4, memory_limit=256)}, []
     )
     assert facts["a"]["ended"] == "memory_limit"
 
@@ -522,8 +589,8 @@ def test_a_tree_as_deep_as_the_box_holds_ends_only_its_own_program(run: Any) -> 
     folders until the box has no inode left ends `memory_limit`, and the
     others go on."""
     programs = {
-        "deep": program("nest", time_limit=20, memory_limit=256),
-        "other": program("sleep", time_limit=20),
+        "deep": program("nest", cpu_time_limit=20, memory_limit=256),
+        "other": program("sleep", cpu_time_limit=20),
     }
     facts = one(run, programs, [])
     assert facts["deep"]["ended"] == "memory_limit"
@@ -533,7 +600,7 @@ def test_a_tree_as_deep_as_the_box_holds_ends_only_its_own_program(run: Any) -> 
 def test_a_fork_bomb_stops_at_the_process_limit(run: Any) -> None:
     programs = {"a": program("fork-bomb", manifest=NOTES)}
     facts = one(run, programs, [])
-    assert facts["a"]["message"] == "stopped True"
+    assert facts["a"]["values"]["message"] == "stopped True"
 
 
 def test_a_box_dev_holds_only_its_devices(run: Any) -> None:
@@ -541,7 +608,7 @@ def test_a_box_dev_holds_only_its_devices(run: Any) -> None:
     machine's block devices cannot even be named."""
     paths = "/dev/mem /dev/kmsg /dev/sda"
     programs = {"a": program(f"dev {paths}", manifest=NOTES)}
-    seen = json.loads(one(run, programs, [])["a"]["message"])
+    seen = json.loads(one(run, programs, [])["a"]["values"]["message"])
     assert seen["dev"] == [
         "fd",
         "null",
@@ -558,12 +625,12 @@ def test_a_box_dev_holds_only_its_devices(run: Any) -> None:
 
 def test_a_box_has_no_image_jdk_configuration(run: Any) -> None:
     programs = {"a": program("etc", manifest=NOTES)}
-    assert json.loads(one(run, programs, [])["a"]["message"]) == []
+    assert json.loads(one(run, programs, [])["a"]["values"]["message"]) == []
 
 
 def test_a_box_reaches_no_network(run: Any) -> None:
     programs = {"a": program("net", manifest=NOTES)}
-    message = one(run, programs, [])["a"]["message"]
+    message = one(run, programs, [])["a"]["values"]["message"]
     assert message != "done", message
 
 
@@ -572,7 +639,7 @@ def test_a_key_a_program_adds_is_refused(run: Any) -> None:
     box; the box launcher's filter refuses the keyring calls, and isolate's
     `keyctl` too."""
     programs = {"a": program("keyring", manifest=NOTES)}
-    assert json.loads(one(run, programs, [])["a"]["message"]) == {
+    assert json.loads(one(run, programs, [])["a"]["values"]["message"]) == {
         "add_key": "ENOSYS",
         "request_key": "ENOSYS",
         "keyctl": "ENOSYS",
@@ -585,7 +652,7 @@ def test_a_program_can_watch_no_file(run: Any) -> None:
     the box launcher's filter refuses inotify and fanotify, as isolate
     refuses F_NOTIFY."""
     programs = {"a": program("notify", manifest=NOTES)}
-    assert json.loads(one(run, programs, [])["a"]["message"]) == {
+    assert json.loads(one(run, programs, [])["a"]["values"]["message"]) == {
         "inotify_init": "ENOSYS",
         "inotify_init1": "ENOSYS",
         "fanotify_init": "ENOSYS",
@@ -598,7 +665,7 @@ def test_a_program_cannot_take_the_launchers_filter_off(run: Any) -> None:
     `no_new_privs`, and a filter it loads allowing every call is one more
     filter, so the keyring and inotify calls stay refused."""
     programs = {"a": program("filter", manifest=NOTES)}
-    assert json.loads(one(run, programs, [])["a"]["message"]) == {
+    assert json.loads(one(run, programs, [])["a"]["values"]["message"]) == {
         "clear no_new_privs": "EINVAL",
         "allow all": "done",
         "add_key": "ENOSYS",
@@ -616,8 +683,9 @@ def test_the_step_is_capped_at_the_memory_it_was_given(run: Any) -> None:
     box, is capped at the memory the planner gave the step, whatever its
     items need within it: steps side by side in one slot stay within what
     the planner gave each."""
+    one = {name: Spec(ENTRANT, "leave") for name in ("a", "b")}
     two = {name: Spec(ENTRANT, "leave", memory_limit=96) for name in ("a", "b")}
-    done = run([("main-1", {"a": Spec(ENTRANT, "leave")}, []), ("main-2", two, [])])
+    done = run([("main-1", one, []), ("main-2", two, [])])
     assert "error" not in done.document, done.document
     capped = (box.STEP_CGROUP / "memory.max").read_text()
     assert int(capped) == int(STEP_MEMORY_MB) * 2**20
@@ -668,7 +736,7 @@ def test_a_box_launcher_that_fails_its_self_test_stops_the_step(
     run: Any, monkeypatch: pytest.MonkeyPatch, launcher: str, told: str
 ) -> None:
     """A launcher that cannot set its filter up would end every program as
-    a runtime error, its message gone with the box's standard error: the
+    a crash, its message gone with the box's standard error: the
     step fails instead, saying what the launcher said, and nothing runs."""
     monkeypatch.setattr(box, "LAUNCHER", launcher)
     done = run([("main-1", game("guess"), GAME_LINKS)])
@@ -709,59 +777,138 @@ def test_the_soft_limits_isolate_inherits_are_raised(
     }
 
 
-# Reports.
+# Outboxes and values.
+
+
+def test_each_program_gives_back_its_outbox(run: Any) -> None:
+    """Each program's outbox comes back as its `output`, with what it
+    printed as `stdout`, linked or not."""
+    programs = {
+        "a": program("keep hello"),
+        "b": program("end", manifest=NOTES),
+        "c": program("say hi"),
+    }
+    done = run([("main-1", programs, ["a -> b"])])
+    outputs = done.outputs["main-1"]
+    assert outputs["outcome"] == "finished"
+    folders = {}
+    for name in programs:
+        assert outputs[f"{name}.output"] == {"folder": f"out/1/{name}"}
+        folder = done.work / "out" / "1" / name
+        folders[name] = {path.name: path.read_text() for path in folder.iterdir()}
+    assert folders == {
+        "a": {"kept.txt": "kept", "stdout": ""},
+        "b": {"message": "hello", "stdout": ""},
+        "c": {"stdout": "hi\n"},
+    }
+    assert outputs["b.message"] == "hello"
+
+
+@pytest.mark.parametrize(
+    ("megabytes", "ended"), [(15, "finished"), (17, "output_limit")]
+)
+def test_each_program_has_an_equal_share_of_the_output_limit(
+    run: Any, megabytes: int, ended: str
+) -> None:
+    """Two programs may give back 16 MB each; one over its share keeps only
+    what it printed and stops the other."""
+    programs = {
+        "a": program("sleep", cpu_time_limit=5),
+        "big": program(f"leave-out {megabytes}", stops_others=True),
+    }
+    done = run([("main-1", programs, [])])
+    facts = done.facts("main-1")
+    assert facts["big"]["ended"] == ended
+    assert facts["a"]["stopped_by"] == "big"
+    left = sorted(path.name for path in (done.work / "out/1/big").iterdir())
+    assert left == (["big", "stdout"] if ended == "finished" else ["stdout"])
+
+
+@pytest.mark.parametrize(
+    ("files", "ended"),
+    [
+        (shared.OUTBOX_FILES // 2, "finished"),
+        (shared.OUTBOX_FILES // 2 + 1, "output_limit"),
+    ],
+)
+def test_each_program_has_an_equal_share_of_the_outbox_entries(
+    run: Any, files: int, ended: str
+) -> None:
+    """Two programs may give back half the entries each; one over its share
+    keeps only what it printed and stops the other."""
+    programs = {
+        "a": program("sleep", cpu_time_limit=5),
+        "big": program(f"leave-files {files}", stops_others=True),
+    }
+    done = run([("main-1", programs, [])])
+    facts = done.facts("main-1")
+    assert facts["big"]["ended"] == ended
+    assert facts["a"]["stopped_by"] == "big"
+    left = list((done.work / "out/1/big").iterdir())
+    assert len(left) == (files + 1 if ended == "finished" else 1)
 
 
 @pytest.mark.parametrize(
     ("judge", "fault"),
     [
-        ("no-verdict", "the report of program judge of run main-1 has no verdict"),
-        ("bad-number", "has guesses 0, below its least, 1"),
+        ("no-verdict", "its verdict is missing"),
+        ("bad-number", "its guesses is 0, below its least, 1"),
     ],
 )
-def test_a_program_that_finished_with_a_report_that_does_not_hold_is_an_error(
+def test_values_that_do_not_hold_are_that_programs_values_error(
     run: Any, judge: str, fault: str
 ) -> None:
+    """A program that finished with values that do not hold gives none of
+    them and `<name>.values_error` says why; the step still succeeds."""
     done = run([("main-1", game("leave", judge), GAME_LINKS)])
-    assert fault in done.document["error"]
-    assert "batch" not in done.document
+    outputs = done.outputs["main-1"]
+    facts = done.facts("main-1")
+    assert facts["judge"]["ended"] == "finished"
+    assert facts["judge"]["values_error"] == fault
+    assert "values" not in facts["judge"]
+    assert outputs["judge.values_error"] == fault
+    assert "judge.message" not in outputs
+    assert "entrant.values_error" not in outputs
+    assert outputs["outcome"] == "finished"
 
 
-def test_a_link_left_in_a_report_is_a_report_that_does_not_hold(run: Any) -> None:
-    done = run([("main-1", {"a": program("link-report", manifest=NOTES)}, [])])
-    assert "holds label, not a plain file" in done.document["error"]
+def test_a_link_left_in_an_outbox_is_not_copied(run: Any) -> None:
+    done = run([("main-1", {"a": program("link-outbox", manifest=NOTES)}, [])])
+    assert done.facts("main-1")["a"]["values"] == {"message": "linked"}
+    left = sorted(path.name for path in (done.work / "out/1/a").iterdir())
+    assert left == ["message", "stdout"]
 
 
-def test_a_report_folder_swapped_for_a_link_reads_nothing_for_the_program(
+def test_an_outbox_swapped_for_a_link_reads_nothing_for_the_program(
     run: Any, tmp_path: Path
 ) -> None:
     """The box's user owns `/box`, so a program can put a link where its
-    report folder was, to a folder of root's the box cannot name; interact
-    opens the folder without following it, so the report does not hold,
-    nothing of root's is read, and `outputs.json` is still written."""
+    outbox was, to a folder of root's the box cannot name; exec opens the
+    outbox without following it, so its values do not hold and nothing of
+    root's is read."""
     hidden = tmp_path / "hidden"
     hidden.mkdir(mode=0o700)
-    (hidden / "verdict").write_text("0\n")
+    (hidden / "message").write_text("found\n")
     (hidden / "token").write_text("root-only-secret\n")
     (hidden / "token").chmod(0o600)
-    programs = {"a": program(f"swap-report {hidden}", manifest=NOTES)}
+    programs = {"a": program(f"swap-outbox {hidden}", manifest=NOTES)}
     done = run([("main-1", programs, [])])
-    assert (
-        "report of program a of run main-1 could not be opened"
-        in (done.document["error"])
-    )
-    assert "root-only" not in json.dumps(done.document)
+    facts = done.facts("main-1")
+    assert facts["a"]["values_error"].startswith("its outbox could not be opened")
+    assert done.outputs["main-1"]["outcome"] == "finished"
+    assert "root-only" not in json.dumps(done.document) + json.dumps(facts)
 
 
-def test_a_report_of_a_program_that_did_not_finish_is_left_out_if_it_does_not_hold(
-    run: Any,
-) -> None:
+def test_a_program_that_did_not_finish_gives_why_not_its_values(run: Any) -> None:
     programs = {
-        "a": program("grow", memory_limit=32, manifest={"reports": {"n": {}}}),
+        "a": program("grow", memory_limit=32, manifest={"values": {"n": {}}}),
     }
     facts = one(run, programs, [])
     assert facts["a"]["ended"] == "memory_limit"
-    assert "verdict" not in facts["a"]
+    assert "values" not in facts["a"]
+    assert facts["a"]["values_error"] == (
+        "it did not finish but used more memory than allowed"
+    )
 
 
 # Inputs.
@@ -769,25 +916,30 @@ def test_a_report_of_a_program_that_did_not_finish_is_left_out_if_it_does_not_ho
 
 def test_the_declaration_names_every_fact() -> None:
     port = declaration("programs")["inputs"]["programs"]
-    assert tuple(port["outputs"]) == (*programs.FACTS, "log")
+    assert tuple(port["outputs"]) == ("output", *programs.FACTS, "log")
     assert port["outputs"]["log"]["once"] is True
-    ended = port["outputs"]["ended"]["options"]
-    assert ended == ["finished", *EXEC_OUTCOMES]
-    assert set(programs.FACTS) <= inputs.PROGRAMS_OWN_NAMES
-    assert tuple(report.VERDICT_WORDS) == EXEC_OUTCOMES
-    assert len(port["inputs"]) == 9
+    ended = port["outputs"]["ended"]
+    assert ended["type"] == "outcome"
+    assert list(ended["outcomes"]) == ["finished", *EXEC_OUTCOMES]
+    assert set(programs.FACTS) <= inputs.own_names(several=True)
+    assert set(report.ENDED) == set(EXEC_OUTCOMES)
+    assert len(port["inputs"]) == 10
 
 
-def item(programs: dict[str, Any], links: object = None) -> dict[str, Any]:
-    inputs: dict[str, Any] = {"programs": {"programs": programs}}
+LOCKED = LockedSet(Path("in/task/lock.json"), "task", "file:///store")
+
+
+def item(programs: dict[str, Any], links: list[str] | None = None) -> dict[str, Any]:
+    """A run's ports as `read_item` takes them."""
+    ports: dict[str, Any] = {"programs": programs}
     if links is not None:
-        inputs["links"] = links
-    return {"run": "main-1", "inputs": inputs}
+        ports["links"] = links
+    return ports
 
 
 def entry(**more: Any) -> dict[str, Any]:
-    source = {"source": {"folder": "in/p"}, "language": "python"}
-    return source | {"time_limit": 1, "memory_limit": 64} | more
+    source = {"program": [Path("in/p")], "language": "python", "environment": LOCKED}
+    return source | {"cpu_time_limit": 1, "memory_limit": 64} | more
 
 
 @pytest.mark.parametrize(
@@ -798,63 +950,36 @@ def entry(**more: Any) -> dict[str, Any]:
             item({f"p{n}": entry() for n in range(9)}),
             "does not hold one to 8 programs",
         ),
-        ({"run": "main-1", "inputs": {"programs": {}}}, "is not programs"),
         (item({"Judge": entry()}), "names a program 'Judge', not a name"),
         (item({"a" * 65: entry()}), "not a name"),
         (item({"wall_clock": entry()}), "names a program wall_clock"),
         (item({"a": entry(), "b": entry()}, ["a->b"]), "not <from> -> <to>"),
-        (item({"a": entry()}, "a -> b"), "is not a list of links"),
         (item({"a": entry()}, ["a -> b"]), "links b, not one of its programs"),
         (item({"a": entry()}, ["a -> a"]), "links a to itself"),
         (
             item({"a": entry(), "b": entry()}, ["a -> b", "a -> b"]),
             "gives a -> b twice",
         ),
-        (
-            item(
-                {
-                    "a": entry(files={"files": {"to_c": {"file": "in/f"}}}),
-                    "b": entry(),
-                    "c": entry(),
-                },
-                ["a -> b", "a -> c"],
-            ),
-            "has a named file to_c, the name of one of its pipes",
-        ),
         (item({"a": entry(stops_others="yes")}), "stops_others of program a"),
-        (item({"a": entry(time_limit=0.0001)}), "under a millisecond"),
+        (item({"a": entry(cpu_time_limit=0.0001)}), "under a millisecond"),
+        (item({"a": entry(wall_time_limit=0.0001)}), "under a millisecond"),
         (item({"a": entry(memory_limit=0.0001)}), "under a kilobyte"),
-        (item({"a": entry(time_limit=True)}), "is not a positive number"),
-        (item({"a": entry(args=["x"])}), "args of program a of run main-1"),
-        (item({"a": entry(source={"folder": "../p"})}), "is outside in/"),
+        (item({"a": entry(cpu_time_limit=True)}), "is not a positive number"),
         (item({"a": entry(language="go")}), "language of program a of run main-1"),
         (
-            item({"a": entry(manifest={"file": "in/m"})}),
+            item({"a": entry(manifest=Path("in/m"))}),
             "declares ended, a name exec gives already",
-        ),
-        (
-            {
-                "run": "main-1",
-                "inputs": {
-                    "source": {"folder": "in/p"},
-                    "programs": {"programs": {"a": entry()}},
-                },
-            },
-            "gives both source and programs",
         ),
     ],
 )
 def test_inputs_that_do_not_hold_are_refused(
-    tmp_path: Path, given: dict[str, Any], fault: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, given: dict[str, Any], fault: str
 ) -> None:
-    (tmp_path / "in" / "p").mkdir(parents=True)
-    (tmp_path / "in" / "f").write_text("")
-    (tmp_path / "in" / "m").write_text(json.dumps({"reports": {"ended": {}}}))
-    document = {"schema_version": 6, "batch": [given]}
-    attach(tmp_path, document)
-    (tmp_path / "inputs.json").write_text(json.dumps(document))
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "in").mkdir()
+    (tmp_path / "in" / "m").write_text("values: {ended: {}}\n")
     with pytest.raises(shared.PrimitiveError) as raised:
-        inputs.read_inputs(tmp_path)
+        inputs.read_item("main-1", 1, given)
     assert fault in str(raised.value)
 
 
@@ -862,8 +987,8 @@ def test_inputs_that_do_not_hold_are_refused(
     ("more", "message"),
     [
         (
-            {"time_limit": True},
-            "the input named time_limit of program a of run main-1 is not a "
+            {"wall_time_limit": True},
+            "the input named wall_time_limit of program a of run main-1 is not a "
             "positive number",
         ),
         (
@@ -872,66 +997,41 @@ def test_inputs_that_do_not_hold_are_refused(
             "or false",
         ),
         (
-            {"files": {"files": {"a b": {"file": "in/p"}}}},
-            "the input named files of program a of run main-1 names a file "
+            {"data": {"a b": Path("in/p")}},
+            "the input named data of program a of run main-1 names an item "
             "'a b', not a plain name",
-        ),
-        (
-            {"source": {"folder": "../p"}},
-            "the input named source of program a of run main-1 is outside in/",
         ),
     ],
 )
 def test_an_input_that_does_not_hold_is_named_with_its_program(
-    tmp_path: Path, more: dict[str, Any], message: str
+    more: dict[str, Any], message: str
 ) -> None:
-    (tmp_path / "in" / "p").mkdir(parents=True)
-    document = {"schema_version": 6, "batch": [item({"a": entry(**more)})]}
-    attach(tmp_path, document)
-    (tmp_path / "inputs.json").write_text(json.dumps(document))
     with pytest.raises(shared.PrimitiveError) as raised:
-        inputs.read_inputs(tmp_path)
+        inputs.read_item("main-1", 1, item({"a": entry(**more)}))
     assert str(raised.value) == message
 
 
-def test_a_program_is_read_without_the_one_program_forms_own_inputs(
-    tmp_path: Path,
-) -> None:
-    """`stdin`, `loads` and `self_reported` are the one-program form's alone,
-    so a program of this form that gives them, whatever they hold, is read as
-    without them."""
-    (tmp_path / "in" / "p").mkdir(parents=True)
-    given = entry(stdin={"file": "in/none"}, loads="x", self_reported="yes")
-    document = {"schema_version": 6, "batch": [item({"a": given})]}
-    attach(tmp_path, document)
-    (tmp_path / "inputs.json").write_text(json.dumps(document))
-    (read,) = inputs.read_inputs(tmp_path)
+def test_each_program_takes_the_one_program_forms_inputs(tmp_path: Path) -> None:
+    """A program of this form takes the inputs a program of the one-program
+    form takes: several items, an entry, data and both time limits."""
+    task = tmp_path / TASK
+    (task / "p").mkdir(parents=True)
+    (task / "f").write_text("")
+    given = entry(
+        program=[Task("p/"), Task("f")],
+        entry="f",
+        data={"input": Task("f")},
+        wall_time_limit=2,
+        environment=write_lock(tmp_path, "linux-64", {}),
+    )
+    write_step(tmp_path, [("main-1", item({"a": given}))])
+    (read,) = prepared(tmp_path)
     (program,) = read.programs
     assert read.form == "programs"
-    assert program.stdin is None
-    assert program.loads == {}
-    assert not program.self_reported
-
-
-def test_a_batch_that_mixes_the_two_forms_is_refused(tmp_path: Path) -> None:
-    """One item of each form is refused before any box is made."""
-    (tmp_path / "in" / "p").mkdir(parents=True)
-    one = {
-        "run": "main-1",
-        "inputs": {
-            "source": {"folder": "in/p"},
-            "language": "python",
-            "time_limit": 1,
-            "memory_limit": 64,
-        },
-    }
-    second = item({"a": entry()})
-    second["run"] = "main-2"
-    document = {"schema_version": 6, "batch": [one, second]}
-    attach(tmp_path, document)
-    (tmp_path / "inputs.json").write_text(json.dumps(document))
-    with pytest.raises(shared.PrimitiveError, match="mixes the one-program form"):
-        programs.run_batch(tmp_path, inputs.read_inputs(tmp_path))
+    assert program.source.program == (task / "p", task / "f")
+    assert program.source.entry == "f"
+    assert program.data == {"input": task / "f"}
+    assert (program.cpu_time_limit, program.wall_time_limit) == (1, 2)
 
 
 def test_a_batch_of_more_programs_than_box_users_is_refused(
@@ -941,27 +1041,9 @@ def test_a_batch_of_more_programs_than_box_users_is_refused(
     monkeypatch.setenv(box.STEP_MEMORY_VARIABLE, STEP_MEMORY_MB)
     programs = {name: Spec(ENTRANT, "leave") for name in ("a", "b", "c")}
     batch_inputs(tmp_path / "work", [("main-1", programs, [])])
-    assert main(["interact", str(tmp_path / "work")]) == 0
+    assert stepped(tmp_path / "work") == 0
     result = json.loads((tmp_path / "work" / "outputs.json").read_text())
     assert "a run has 3 programs" in result["error"]
-
-
-def test_pipe_names_follow_the_order_of_the_links() -> None:
-    entries = tuple(
-        inputs.Entry(
-            name=name,
-            source=inputs.Source(Path("p"), "python"),
-            time_limit=1,
-            memory_limit=1,
-        )
-        for name in ("a", "b", "c")
-    )
-    links = tuple(
-        inputs.Link(*text.split(" -> "))
-        for text in ["a -> b", "a -> c", "c -> a", "b -> a", "c -> b"]
-    )
-    named = inputs.pipe_names(inputs.Item("main-1", 1, entries, links))
-    assert named == {"a": ["to_c", "from_b"], "b": ["from_c"], "c": ["to_b"]}
 
 
 def test_a_signal_has_its_name() -> None:
@@ -975,10 +1057,10 @@ MB = 1024 * 1024
 @pytest.mark.parametrize(
     ("held", "given_mb", "needed_mb"),
     [
-        (None, 384, 192),
-        ("max\n", 384, 192),
-        (f"{384 * MB}\n", 10**6, 192),
-        (f"{10**6 * MB}\n", 384, 192),
+        (None, 384, 320),
+        ("max\n", 384, 320),
+        (f"{384 * MB}\n", 10**6, 320),
+        (f"{10**6 * MB}\n", 384, 320),
     ],
 )
 def test_a_run_the_step_holds_is_let_through(
@@ -1010,10 +1092,10 @@ def test_a_run_the_step_cannot_hold_is_refused(
     memory.write_text(held)
     monkeypatch.setattr(box, "CONTAINER_MEMORY", memory)
     with pytest.raises(shared.PrimitiveError) as raised:
-        box.check_memory(192 * 1024 + 1, given_mb * 1024, "main-1")
+        box.check_memory(320 * 1024 + 1, given_mb * 1024, "main-1")
     assert str(raised.value) == (
-        "the run main-1 needs 193 MB for its memory limits and the files copied "
-        "in beside them, and the step's 384 MB leaves 192 MB for them"
+        "the run main-1 needs 321 MB for its memory limits and the programs "
+        "copied in beside them, and the step's 384 MB leaves 320 MB for them"
     )
 
 
@@ -1022,16 +1104,16 @@ def test_a_run_whose_programs_together_do_not_fit_runs_nothing(
 ) -> None:
     """The programs run side by side, so their memory limits and copies are
     added up: two of 512 MB, each of which fits alone, do not fit together
-    in what a step of 1216 MB leaves, and the batch is refused before any
+    in what a step of 1088 MB leaves, and the batch is refused before any
     program runs, an error of the step, not a program the step's limit
     kills."""
     monkeypatch.setattr(box, "CONTAINER_MEMORY", tmp_path / "none")
     monkeypatch.setenv(box.BOX_USERS_VARIABLE, BOX_USERS)
-    monkeypatch.setenv(box.STEP_MEMORY_VARIABLE, "1216")
+    monkeypatch.setenv(box.STEP_MEMORY_VARIABLE, "1088")
     work = tmp_path / "work"
     played = game("guess", entrant_memory_limit=512, judge_memory_limit=512)
     batch_inputs(work, [("main-1", played, GAME_LINKS)])
-    assert main(["interact", str(work)]) == 0
+    assert stepped(work) == 0
     result = json.loads((work / "outputs.json").read_text())
     assert result["error"].startswith("the run main-1 needs 1025 MB")
     assert not (work / "out").exists()

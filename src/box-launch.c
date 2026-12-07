@@ -27,7 +27,7 @@
  * When it cannot set the filter up, or the program cannot start, it says
  * so on standard error and exits 127, as isolate does when a program
  * cannot start. A run's box sends its standard error nowhere, so no one
- * reads that, and the run ends as the program's runtime error. So exec
+ * reads that, and the run ends `crashed`. So exec
  * starts `box-launch --self-test` once in a box when a step
  * starts: it sets the filter up, checks that inotify_init1 is refused
  * with ENOSYS, and exits 0, or says what failed and exits 127, which

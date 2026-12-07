@@ -1,0 +1,18 @@
+'on':
+  workflow_dispatch:
+    inputs:
+      run:
+        required: true
+jobs:
+  grade:
+    uses: unicon/classic.workflow/.forgejo/workflows/main.yml@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    with:
+      workflow_sha: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      prefix: ''
+      run: ${{ inputs.run }}
+      code: '{"entrant": "code"}'
+      language: '{"entrant": "language"}'
+      input: '{"task": ["/1.in"]}'
+      answer: '{"task": ["/1.ans"]}'
+      time_limit: '"2"'
+      memory_limit: '"256"'

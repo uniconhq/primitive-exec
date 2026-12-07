@@ -22,8 +22,10 @@ from support import (
     RunImage,
     a_wheel,
     batch_inputs,
+    store_of,
+    write_lock,
 )
-from toolchains import FIXTURE, document, downloaded
+from toolchains import FIXTURE, document, downloaded, languages_of, pieces
 
 pytestmark = pytest.mark.image
 
@@ -37,6 +39,26 @@ PYTHON_IMAGE = (
 UV_FILES = {"INSTALLER", "REQUESTED", "direct_url.json", "uv_cache.json", "RECORD"}
 """What uv writes into each `dist-info` folder itself, which exec 3 left
 as the wheel had it or did not write."""
+REFERENCE_PREPARE = """import json, shutil, sys
+from pathlib import Path
+sys.path.insert(0, "/usr/local/lib/unicon-exec")
+from exec.compile import cache
+from exec.compile.environment import assembled, read_lock
+root = Path("/work")
+for name in ("programs", "locks", "envs", "items"):
+    (cache.CACHE / name).mkdir(exist_ok=True)
+lock = json.loads(Path("/fixture.json").read_bytes())
+(root / "pieces").mkdir(parents=True, exist_ok=True)
+for digest in lock["pieces"]:
+    shutil.copyfile(Path("/archives") / digest, root / "pieces" / digest)
+file = root / "environment.json"
+file.write_text(json.dumps(lock))
+for language in lock["languages"]:
+    with assembled(root, read_lock(file, language)):
+        pass
+"""
+"""How exec 3.0.0 assembles a lock of its own version, its pieces under
+`/work/pieces`."""
 BOOKKEEPING = 1 << 20
 """The most the tools' own bookkeeping may add to the cache beside a
 folder's files and its new store entries: uv's pointers to the wheels it
@@ -66,9 +88,11 @@ class Cache:
         line: str | None = None,
         image: str | None = None,
         volume: str | None = None,
+        prepare: Path = ROOT / "tests/prepare_environments.py",
     ) -> None:
         """Assemble every language of `lock`, its pieces in `archives`, in
-        `image`, its toolchain line `line` when one is given."""
+        `image` by the script `prepare`, its toolchain line `line` when one
+        is given."""
         file = self.root / f"lock-{secrets.token_hex(4)}.json"
         file.write_text(json.dumps(lock))
         script = "python3 -I /prepare.py"
@@ -89,7 +113,7 @@ class Cache:
             "--volume",
             f"{file}:/fixture.json:ro",
             "--volume",
-            f"{ROOT / 'tests/prepare_environments.py'}:/prepare.py:ro",
+            f"{prepare}:/prepare.py:ro",
             "--entrypoint",
             "sh",
             image or self.image,
@@ -214,18 +238,23 @@ def test_each_folder_matches_exec_3s_file_for_file_but_for_uvs_additions(
     launchers name `/env`'s Python. exec 3.0.0 is given its own lock
     version, 2, of the same conda packages and wheels, each piece by its
     path, as exec 3 reads it."""
-    languages = store_cache.lock["languages"]
-    reference_lock = store_cache.lock | {
+    languages = languages_of(store_cache.lock)
+    reference_lock = {
         "version": 2,
+        "prefix": "/env",
+        "platform": store_cache.platform,
         "pieces": {
-            digest: link.removeprefix("file:///work/")
-            for digest, link in store_cache.lock["pieces"].items()
+            piece["sha256"]: f"pieces/{piece['sha256']}"
+            for entry in languages.values()
+            for piece in pieces(entry)
         },
         "languages": {
             name: {key: value for key, value in entry.items() if key != "maven"}
             for name, entry in languages.items()
         },
     }
+    prepare = store_cache.root / "prepare_reference.py"
+    prepare.write_text(REFERENCE_PREPARE)
     jars = {
         f"lib/java/{jar['file_name']}"
         for entry in languages.values()
@@ -234,7 +263,9 @@ def test_each_folder_matches_exec_3s_file_for_file_but_for_uvs_additions(
     volume = "primitive-exec-reference-" + secrets.token_hex(4)
     docker("volume", "create", volume)
     try:
-        store_cache.assemble(reference_lock, image=reference_image, volume=volume)
+        store_cache.assemble(
+            reference_lock, image=reference_image, volume=volume, prepare=prepare
+        )
         reference = store_cache.manifest(volume)["folders"]
     finally:
         docker("volume", "rm", "--force", volume)
@@ -242,9 +273,7 @@ def test_each_folder_matches_exec_3s_file_for_file_but_for_uvs_additions(
         folder["fingerprint"]: folder
         for folder in store_cache.manifest()["folders"].values()
     }
-    fingerprints = {
-        entry["fingerprint"] for entry in store_cache.lock["languages"].values()
-    }
+    fingerprints = {entry["fingerprint"] for entry in languages.values()}
     assert {folder["fingerprint"] for folder in reference.values()} == fingerprints
     added = []
     for old in reference.values():
@@ -280,7 +309,7 @@ def test_a_second_lock_sharing_python_adds_only_its_own_files(
     wheel among them, and adds to the cache only its own files, the new
     wheel's copy and its one unpacked entry. The same lock under another
     toolchain line adds its own files alone."""
-    python = store_cache.lock["languages"]["python"]
+    python = languages_of(store_cache.lock)["python"]
     archives = tmp_path / "archives"
     archives.mkdir()
     for piece in python["conda"] + python["pypi"]:
@@ -306,13 +335,8 @@ def test_a_second_lock_sharing_python_adds_only_its_own_files(
             },
         ],
     }
-    lock = store_cache.lock | {
-        "languages": {"python": second},
-        "pieces": {
-            piece["sha256"]: "file:///work/pieces/" + piece["sha256"]
-            for piece in second["pypi"] + second["conda"]
-        },
-    }
+    lock = document(store_cache.platform, [])
+    lock["sets"]["task"][store_cache.platform] = {"python": second}
     before = store_cache.manifest()
     store_cache.assemble(lock, archives)
     after = store_cache.manifest()
@@ -360,15 +384,11 @@ def test_a_store_on_another_mount_fails_the_assembly_rather_than_copy(
     rather than fill the cache with copies."""
     work = tmp_path / "work"
     batch_inputs(work, "print(42)\n", [("copied", "")])
-    python = store_cache.lock["languages"]["python"]
+    python = languages_of(store_cache.lock)["python"]
     for piece in python["conda"] + python["pypi"]:
-        target = work / "pieces" / piece["sha256"]
-        target.parent.mkdir(exist_ok=True)
+        target = store_of(work) / piece["sha256"]
         shutil.copyfile(store_cache.archives / piece["sha256"], target)
-    path = work / "in/environment.json"
-    lock = json.loads(path.read_bytes())
-    lock["languages"] = {"python": python}
-    path.write_text(json.dumps(lock))
+    write_lock(work, store_cache.platform, {"python": python})
     cache, store = (
         f"primitive-exec-{kind}-" + secrets.token_hex(4) for kind in ("cache", "store")
     )
@@ -405,8 +425,9 @@ def test_a_lock_whose_entries_eviction_freed_assembles_whole_again(
     file for file as before, from entries unpacked anew."""
     cache = Cache(image, tmp_path_factory.mktemp("evicted"))
     try:
-        python = cache.lock["languages"]["python"]
-        lock = cache.lock | {"languages": {"python": python}}
+        python = languages_of(cache.lock)["python"]
+        lock = document(cache.platform, [])
+        lock["sets"]["task"][cache.platform] = {"python": python}
         cache.assemble(lock)
         before = cache.manifest()
         (folder,) = before["folders"].values()
@@ -448,5 +469,5 @@ def test_the_fixture_assembles_with_no_network(store_cache: Cache) -> None:
     no network, uv told to stay offline, from the pieces alone."""
     folders = store_cache.manifest()["folders"].values()
     assert {folder["fingerprint"] for folder in folders} >= {
-        entry["fingerprint"] for entry in store_cache.lock["languages"].values()
+        entry["fingerprint"] for entry in languages_of(store_cache.lock).values()
     }

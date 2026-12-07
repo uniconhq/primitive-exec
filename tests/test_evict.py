@@ -13,9 +13,8 @@ from pathlib import Path
 import pytest
 
 from exec.compile import cache, evict
-from exec.main import main
 from exec.shared import PrimitiveError
-from support import CACHE_CAP_BYTES
+from support import CACHE_CAP_BYTES, stepped, write_lock, write_step
 
 DISK_SHORT = evict.disk_short
 KEYS = {name: hashlib.sha256(name.encode()).hexdigest() for name in "abcdef"}
@@ -109,16 +108,24 @@ def names(folder: Path) -> list[str]:
     return sorted(path.name for path in folder.iterdir())
 
 
-def test_exec_holds_the_cache_to_its_cap_before_it_reads_the_step(
+def a_step_of_no_set(work: Path) -> None:
+    """A step that reads but cannot run: its one run names a set its lock
+    does not hold."""
+    environment = write_lock(work, "linux-64", {})
+    environment["set"] = "none"
+    write_step(work, [("main-1", {"language": "python", "environment": environment})])
+
+
+def test_exec_holds_the_cache_to_its_cap_before_it_runs_the_step(
     root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     a_program(root, "a", age=0)
     a_program(root, "b", age=1)
     cap(monkeypatch, 150)
-    main(["exec", str(tmp_path)])
+    a_step_of_no_set(tmp_path)
+    stepped(tmp_path)
     assert names(root / "programs") == [KEYS["b"]]
-    outputs = json.loads((tmp_path / "outputs.json").read_text())
-    assert outputs["error"] == "inputs.json is not in the working directory"
+    assert "error" in json.loads((tmp_path / "outputs.json").read_text())
 
 
 def test_exec_lays_out_an_empty_cache(
@@ -126,7 +133,8 @@ def test_exec_lays_out_an_empty_cache(
 ) -> None:
     monkeypatch.setattr(cache, "CACHE", tmp_path / "cache")
     cache.CACHE.mkdir()
-    main(["exec", str(tmp_path)])
+    a_step_of_no_set(tmp_path)
+    stepped(tmp_path)
     assert names(cache.CACHE) == ["envs", "locks", "programs"]
 
 

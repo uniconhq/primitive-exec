@@ -1,25 +1,70 @@
 # primitive-exec
 
-The `exec` primitive, `unicon/exec@v4` at the forge. It compiles entrant
+The `exec` primitive, `unicon/exec` at the forge. It compiles entrant
 and organiser code and runs it under limits, each run in an
 [isolate](https://github.com/ioi/isolate) box of its own. It has three
 forms: `one` runs one program, `programs` runs up to 8 programs linked by
 pipes, and `build` only compiles.
 
-Grading workflows use it as a step. Forgejo runs that step on a grading
-machine, after the runner's step helper lays out the step folder; the
-command takes that folder as its one argument. exec speaks the runner's
-primitive contract. Toolchains are not in the image: each one
-is assembled from the task's locked environment and kept in the machine's
-cache.
+A program is a list of files and folders, put in one folder; a list
+even for one. It reads its data, files or folders, read-only, at
+`/data/<name>`, and every input comes that way: its standard input is
+empty. It runs under a CPU limit, `cpu_time_limit` (2 s when no time
+limit is given), and a wall-clock limit, `wall_time_limit` (else twice the
+CPU limit plus 1 s).
+
+In the `programs` form, a link `a -> b` is a pipe: `a` writes the file
+`/pipes/to_b` and `b` reads `/pipes/from_a`. A link is never a standard
+input or output. Each program holds its ends from its start, so opening
+one never waits: once the other program has ended, reading gives what is
+left and then the end, and writing fails, as on any pipe.
+
+exec reports facts, never a verdict. A program's `ended` is `finished`,
+`time_limit`, `memory_limit`, `output_limit` or `crashed`, and exec gives
+its time and memory too; nothing runs on `compile_error`. A step's
+`outcome` is what the forge reads: `finished`, `unfinished` (the `one`
+form's program did not finish) or `compile_error`.
+
+Every program gets an empty, writable outbox, `/box/out`. Its `output` is
+a folder holding `stdout`, what it printed, and every plain file and
+folder it left in its outbox. Links, FIFOs and other special files are
+left out, and so is every name that is not made of ASCII letters, digits,
+`_`, `.` and `-`, or that starts with `.` or `-`: a hidden name, or one
+with a space or a non-ASCII character. What it printed and left may hold
+32 MB and 1000 files and folders in all, shared equally between the
+programs of a `programs` item. Over that it ends `output_limit`, and only
+`stdout` is kept.
+
+A program given a manifest declares values under `values:`, each read
+from the file of its name at the top of its outbox: a `number`, a `text`,
+or an `outcome`, one word of those it lists, each with a colour, such as
+`{type: outcome, outcomes: {accepted: green, wrong_answer: red}}`, the
+colours those of the runner schema's `$defs/colour`. They are read only
+when it finished; otherwise, or when one does not hold, there are none and
+`values_error` says why (`<name>.values_error` in the `programs` form).
+That never fails the step.
+
+Its image is the one every grading job runs in: the runner's job
+container, run as root, with git, git-lfs and node for the job's
+checkouts and artifacts, and curl for `score.yml`'s fetch. A step job
+checks out the files its step reads under `step/in/`, then runs
+`/usr/local/bin/exec step`. exec lays out the step's inputs from the
+job's environment (`RUNS`, `TYPES` and one `PORT_<port>` per port), runs
+them and writes `step/outputs.json`, or `step/skipped` when no run is left.
+Toolchains are not in the image: each one is assembled from the task's
+locked environment and kept in the machine's cache.
 
 What is here:
 
-- `src/exec/`: the Python package the image runs.
+- `src/exec/`: the Python package the image runs; `prepare.py` lays out
+  a step from the job's environment.
 - `src/box-launch.c`: the box launcher every program starts through.
 - `Dockerfile`: the image, `ghcr.io/uniconhq/primitive-exec`.
 - `primitive.yaml`: the declaration the forge reads to check workflows.
+  Forge keeps a copy of it.
 - `tests/`: unit tests, and image tests that run the image on Docker.
+  `tests/fixtures/jobs/` holds forge's files for the jobs the tests lay
+  out, copied from forge's own test fixtures.
 
 ## Running it locally
 
@@ -55,28 +100,31 @@ docker build -t primitive-exec:test .
 ## Releasing
 
 CI (`.github/workflows/ci.yaml`) runs on pushes to `main` and on pull
-requests. It calls the runner's shared `primitive-ci.yaml`.
+requests: the checks above, and the image tests on x86_64 and arm64.
 
 To release, bump `version` in `pyproject.toml`, merge to `main`, and push a
-tag such as `v4.0.1`. The tag runs `.github/workflows/release.yaml`, which
-calls the runner's `primitive-release.yaml`. That workflow:
+tag such as `v5.0.1`. The tag runs `.github/workflows/release.yaml`, which:
 
 - refuses a tag that is not on `main` or does not match `pyproject.toml`;
 - runs the same checks as CI;
 - pushes `ghcr.io/uniconhq/primitive-exec:<tag>`;
-- makes a GitHub release with `images.json` (the image by digest) and
-  `primitive.yaml`.
+- makes a GitHub release with `images.json` (the image by tag and digest)
+  and `primitive.yaml`.
 
-Then pin the new digest in the deploy repo's `images.json`.
+Then pin that image in the deploy repo's `images.json`, and copy
+`primitive.yaml` to forge's `forge/domain/exec.yaml`.
 
 ## Before you change things
 
-- The tag's major is the forge version. A change to the ports needs a new
-  major.
-- To move to a new runner release, change both `uses:` lines and
-  `runner-ref` in the workflows together.
-- `primitive.yaml` has no `image` line. Bootstrap writes it from the
-  release.
+- Forge reads exec's ports from its own copy of `primitive.yaml`, and
+  deploy runs the image of the same release. A change to the ports goes
+  to both, and needs a new major.
+- A change to how forge writes a step job goes into `tests/fixtures/jobs/`
+  too, copied from forge's `tests/fixtures/ci_files/`.
+- To move to a new runner release, change `RUNNER_REF` in both
+  workflows together.
+- `primitive.yaml` names no image. Deploy picks it, and the runner's
+  labels name it.
 - exec refuses to start under root Docker, and needs `UNICON_BOX_USERS`
   and `UNICON_STEP_MEMORY_MB`. A dev stack sets `UNICON_DEV_ROOT_DOCKER=1`;
   a grading machine never does.

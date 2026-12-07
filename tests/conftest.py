@@ -2,9 +2,9 @@
 
 The image tests build the image from this checkout (or use the one named by
 `PRIMITIVE_IMAGE`) and start it as an exec step container is started:
-privileged, as root, with no swap, the declared memory and pids limits, the
-CPU-time limit as `RLIMIT_CPU`, one CPU, the step's box users, and the
-working directory at /work. They are skipped when Docker is not reachable.
+privileged, as root, with no swap, the declared memory and pids limits, one
+CPU, the step's box users, and the step folder at /work. They are skipped
+when Docker is not reachable.
 
 The contract checks use `primitive.schema.json` from `PRIMITIVE_SCHEMA`, or
 from a runner checkout beside this one, when it has the version 6 contract.
@@ -14,7 +14,7 @@ in-process tests import the program, which needs Linux, so elsewhere only the im
 tests are collected; those that run programs need root and isolate too, so
 they are skipped elsewhere and run in the privileged test container
 (`tests/Dockerfile`), which one image test starts. The declaration is
-checked by the runner's shared primitive CI.
+checked by the runner's `check_declaration.py`, in CI.
 """
 
 import json
@@ -35,12 +35,14 @@ from referencing import Registry, Resource
 from support import (
     NAME,
     ROOT,
+    RUN_DOCUMENT,
     SCHEMA_VERSION,
     SIBLING_SCHEMA,
     USERNS,
     Check,
     RunImage,
     declaration,
+    limits_of,
     step_flags,
 )
 from toolchains import document, downloaded
@@ -67,9 +69,8 @@ def image() -> str:
 @pytest.fixture(scope="session")
 def rootless(image: str) -> bool:
     """Whether the daemon is rootless Docker, where a step's root is
-    already a user namespace's, so exec starts as the image's entrypoint
-    starts it rather than through `USERNS`, and there is no root Docker to
-    refuse."""
+    already a user namespace's, so exec starts as a step starts it rather
+    than through `USERNS`, and there is no root Docker to refuse."""
     return "rootless" in docker("info", "--format", "{{json .SecurityOptions}}")
 
 
@@ -89,13 +90,14 @@ def run_image(image: str, rootless: bool, environment_cache: str) -> RunImage:
         root_docker: bool = False,
         flags: list[str] | None = None,
     ) -> dict[str, Any]:
-        """Run the batch in `work`; `seconds`, when given, gets how long the
-        step container took, from `docker run` to its exit. exec is started
-        through `USERNS` unless `root_docker`, when it meets root Docker's
-        identity user ID map as the image's entrypoint does, or the daemon
-        is `rootless`, when the entrypoint starts it as a step's is.
-        `flags` are more `docker run` flags."""
-        limits = limits or declaration()["limits"]
+        """Run the inputs written in `work` through `RUN_DOCUMENT`, under
+        `limits`, the batch's own when not given;
+        `seconds`, when given, gets how long the step container took, from
+        `docker run` to its exit. exec is started through `USERNS` unless
+        `root_docker`, when it meets root Docker's identity user ID map as a
+        step does, or the daemon is `rootless`, when it starts as a step's
+        does. `flags` are more `docker run` flags."""
+        limits = limits or limits_of(work)
         volume = f"{NAME}-test-{secrets.token_hex(4)}"
         docker("volume", "create", volume)
         try:
@@ -108,12 +110,11 @@ def run_image(image: str, rootless: bool, environment_cache: str) -> RunImage:
                 if not any(value.endswith(":/cache") for value in (flags or [])):
                     command += ["--volume", f"{environment_cache}:/cache"]
                 command += ["--volume", f"{volume}:/work"]
-                if root_docker or rootless:
-                    command += [image]
-                else:
-                    command += ["--volume", f"{USERNS}:/userns.py:ro"]
-                    command += ["--entrypoint=python3", image]
-                    command += ["/userns.py", "/usr/local/bin/exec", "/work"]
+                command += ["--volume", f"{RUN_DOCUMENT}:/run_document.py:ro"]
+                command += ["--volume", f"{USERNS}:/userns.py:ro", image]
+                if not (root_docker or rootless):
+                    command += ["python3", "/userns.py"]
+                command += ["python3", "-I", "/run_document.py"]
                 started = time.monotonic()
                 subprocess.run(
                     command, check=True, timeout=limits["time_ms"] / 1000 + 60
@@ -149,8 +150,8 @@ def schema() -> dict[str, Any]:
     if not path.is_file():
         pytest.skip("no primitive.schema.json; set PRIMITIVE_SCHEMA")
     document: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
-    inputs = document.get("$defs", {}).get("inputs_file", {})
-    version = inputs.get("properties", {}).get("schema_version", {})
+    outputs = document.get("$defs", {}).get("outputs_file", {})
+    version = outputs.get("properties", {}).get("schema_version", {})
     if SCHEMA_VERSION not in version.get("enum", [version.get("const")]):
         pytest.skip(f"{path} has no version {SCHEMA_VERSION} contract")
     return document
@@ -162,14 +163,14 @@ def check(schema: dict[str, Any]) -> Check:
 
     For `outputs_file`, every entry must also carry each output the
     declaration names as required, and nothing it does not name but the
-    `reports` of the manifest it was given.
+    `values` of the manifest it was given.
     """
     registry: Registry[Any] = Registry().with_resource(
         schema["$id"], Resource.from_contents(schema)
     )
 
     def validate(
-        document: dict[str, Any], part: str, reports: frozenset[str] = frozenset()
+        document: dict[str, Any], part: str, values: frozenset[str] = frozenset()
     ) -> None:
         reference = {"$ref": f"{schema['$id']}#/$defs/{part}"}
         Draft202012Validator(reference, registry=registry).validate(document)
@@ -185,7 +186,7 @@ def check(schema: dict[str, Any]) -> Check:
             if outputs["outcome"] == "compile_error":
                 assert set(outputs) == {"log", "outcome"}, outputs
                 continue
-            assert required <= set(outputs) <= set(declared) | reports, outputs
+            assert required <= set(outputs) <= set(declared) | values, outputs
 
     return validate
 
@@ -197,7 +198,7 @@ def programs_check(schema: dict[str, Any]) -> Check:
     For `outputs_file`, every entry must also carry `facts`, `outcome` and,
     for each program named in `programs`, each fact the several-programs
     form names as required, and nothing else but the optional facts and
-    that program's `reports`, as `<name>.<report>`.
+    that program's `values`, as `<name>.<value>`.
     """
     registry: Registry[Any] = Registry().with_resource(
         schema["$id"], Resource.from_contents(schema)
@@ -225,13 +226,13 @@ def programs_check(schema: dict[str, Any]) -> Check:
             assert set(declared["outputs"]) == {
                 name for name in outputs if "." not in name
             }, outputs
-            for name, reports in (programs or {}).items():
+            for name, values in (programs or {}).items():
                 given = {
                     key.partition(".")[2]
                     for key in outputs
                     if key.partition(".")[0] == name
                 }
-                assert required <= given <= set(facts) | reports, outputs
+                assert required <= given <= set(facts) | values, outputs
 
     return validate
 
@@ -245,7 +246,7 @@ def environment_cache(
     ).strip()
     platform = {"arm64": "linux-aarch64", "amd64": "linux-64"}[architecture]
     root = tmp_path_factory.mktemp("toolchains")
-    template = root / "environment.json"
+    template = root / "lock.json"
     template.write_text(json.dumps(document(platform)))
     archives = downloaded(platform)
     volume = "primitive-exec-toolchains-" + secrets.token_hex(4)
@@ -279,6 +280,15 @@ def environment_cache(
         else:
             os.environ["UNICON_TEST_LOCK"] = previous
         docker("volume", "rm", "--force", volume)
+
+
+@pytest.fixture(autouse=True)
+def exec_reads_this_checkouts_declaration(monkeypatch: pytest.MonkeyPatch) -> None:
+    """exec reads the declaration the image keeps beside it; in process,
+    this checkout's."""
+    from exec import shared
+
+    monkeypatch.setattr(shared, "DECLARATION", ROOT / "primitive.yaml")
 
 
 @pytest.fixture(autouse=True)

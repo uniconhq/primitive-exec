@@ -6,16 +6,16 @@ import hashlib
 import inspect
 import json
 import math
+import os
+import platform
 import textwrap
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import yaml
-
-from toolchains import attach
 
 ROOT = Path(__file__).resolve().parent.parent
 NAME = "primitive-exec"
@@ -23,11 +23,23 @@ SCHEMA_VERSION = 6
 SIBLING_SCHEMA = ROOT.parent / "runner" / "schemas" / "primitive.schema.json"
 SIBLING_DIFF = ROOT.parent / "deploy/devseed/workflows/judgekit/classic/v1/diff"
 USERNS = Path(__file__).resolve().parent / "userns.py"
+RUN_DOCUMENT = Path(__file__).resolve().parent / "run_document.py"
+ENV = "env.json"
+"""The job's environment a test writes in its step folder: `RUNS`, `TYPES`
+and each `PORT_<port>`, as forge gives exec."""
+TASK = "in/task"
+"""The task's checkout, where a test puts every file it gives exec."""
+STORE = "server/unicon/packages.git/info/lfs/objects"
+"""Where a test's pieces are fetched from, under its step folder, which
+exec reaches as the platform's package store."""
+"""Where a test writes a step's inputs whole. A step job gives exec its
+ports instead, which exec lays out itself (`exec.prepare`); `stepped`, and
+`RUN_DOCUMENT` in the image, hand these to exec's `run`."""
 BOX_USERS = "60000-60009"
 """The box users the tests give exec: one step's range."""
 CACHE_CAP_BYTES = str(10 * 1024**3)
 """The cache cap the tests give exec, as a runner does."""
-STEP_MEMORY_MB = "1216"
+STEP_MEMORY_MB = "1088"
 """The memory the in-process tests give exec's step: the compile box's
 1024 MB and the 64 MB the step needs beside it, which holds a run of
 512 MB, the most a test gives one, with its copies too."""
@@ -38,7 +50,7 @@ the Docker daemon's defaults can be lower than the deepest box needs."""
 RunImage = Callable[..., dict[str, Any]]
 Check = Callable[..., None]
 
-SCORE = {"reports": {"score": {"better": "higher", "at_least": 0, "at_most": 1}}}
+SCORE = {"values": {"score": {"better": "higher", "at_least": 0, "at_most": 1}}}
 """A manifest as the diff script's: a score between 0 and 1, higher better."""
 
 
@@ -63,6 +75,149 @@ def a_wheel(folder: Path, name: str, files: dict[str, str]) -> Path:
             archive.writestr(path, text)
         archive.writestr(f"{dist}/RECORD", "\n".join([*rows, f"{dist}/RECORD,,"]))
     return wheel
+
+
+class Task(str):
+    """A path in the task's checkout, `TASK`, which a folder's ends in `/`."""
+
+
+class Pointer(dict[str, Any]):
+    """A port's value written as it is, the same for every run."""
+
+
+Ports = dict[str, Any]
+"""One run's ports as a test gives them: a value, a `Task` file or folder,
+a `Pointer`, a list of files or folders for a port that takes several,
+a mapping for named files, or `programs`' programs by name."""
+
+
+def env_of(work: Path) -> dict[str, str]:
+    """The job's environment a test wrote in `work`, with the package store
+    under it."""
+    env: dict[str, str] = json.loads((work / ENV).read_text())
+    return env | {"GITHUB_SERVER_URL": f"file://{work}/server"}
+
+
+def stepped(work: Path) -> int:
+    """Run exec in this process over `work` and the job written there."""
+    from exec.main import step
+
+    return step(work, env_of(work))
+
+
+def prepared(work: Path) -> list[Any]:
+    """The items exec reads from the job written in `work`."""
+    from exec.prepare import prepare
+
+    items = prepare(work, env_of(work))
+    assert items is not None
+    return items
+
+
+def port_types() -> dict[str, Any]:
+    """Each port's type, as forge gives exec in `TYPES`: every form's ports
+    as one set, a programs port's by each program's input."""
+    document = yaml.safe_load((ROOT / "primitive.yaml").read_text())
+    found: dict[str, Any] = {}
+    for each in document["forms"].values():
+        for name, port in each["inputs"].items():
+            found[name] = (
+                {inner: one["type"] for inner, one in port["inputs"].items()}
+                if port["type"] == "programs"
+                else port["type"]
+            )
+    return found
+
+
+def leaves(value: Any, path: tuple[str, ...] = ()) -> list[tuple[tuple[str, ...], Any]]:
+    """Each value of a run's ports by its path, a list of files or folders
+    by each one's place."""
+    if isinstance(value, Pointer) or value == {}:
+        return [(path, value)]
+    if isinstance(value, dict):
+        return [
+            found for key, each in value.items() for found in leaves(each, (*path, key))
+        ]
+    if isinstance(value, list) and all(isinstance(each, Task) for each in value):
+        return [((*path, str(n)), each) for n, each in enumerate(value)]
+    return [(path, value)]
+
+
+def text_of(value: Any) -> Any:
+    """A value as forge writes it: a scalar as text, links as they are."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int | float):
+        return json.dumps(value)
+    return value
+
+
+def write_step(work: Path, runs: list[tuple[str, Ports]], batched: bool = True) -> None:
+    """Write the job's environment for `runs`, each run's ports: a step done
+    per run gives each port a value per run, and one done once, `batched`
+    false, its one run's values alone. Every run gives the same ports."""
+    columns: dict[tuple[str, ...], list[Any]] = {}
+    for _, ports in runs:
+        for path, value in leaves(ports):
+            columns.setdefault(path, []).append(value)
+    env = {
+        "RUNS": json.dumps([run for run, _ in runs]),
+        "TYPES": json.dumps(port_types()),
+    }
+    for path, values in columns.items():
+        assert len(values) == len(runs), f"a run gives no {'/'.join(path)}"
+        first = values[0]
+        if isinstance(first, Pointer) or first == {}:
+            written: Any = first
+        elif isinstance(first, Task):
+            written = {"task": values if batched else first}
+        else:
+            texts = [text_of(each) for each in values]
+            written = {"value": texts} if batched else texts[0]
+        env[f"PORT_{'/'.join(path)}"] = json.dumps(written)
+    work.mkdir(parents=True, exist_ok=True)
+    (work / ENV).write_text(json.dumps(env))
+
+
+def attach(work: Path, runs: list[tuple[str, dict[str, Any]]]) -> None:
+    """Give each program of `runs` the required environment input: the
+    test lock, `UNICON_TEST_LOCK`, as the task's, or one locking nothing."""
+    from exec.compile.environment import PLATFORMS
+
+    template = Path(os.environ.get("UNICON_TEST_LOCK", "/nonexistent-test-lock"))
+    lock = (
+        json.loads(template.read_bytes())
+        if template.is_file()
+        else {
+            "version": 4,
+            "prefix": "/env",
+            "sets": {"task": {PLATFORMS[platform.machine().lower()]: {}}},
+        }
+    )
+    task = work / "in/task"
+    task.mkdir(parents=True, exist_ok=True)
+    (task / "lock.json").write_text(json.dumps(lock))
+    given = {"task": "lock.json", "set": "task"}
+    for _, ports in runs:
+        programs = ports.get("programs", {})
+        for each in programs.values() if programs else [ports]:
+            each.setdefault("environment", Pointer(given))
+
+
+def store_of(work: Path) -> Path:
+    """The folder of `work`'s package store, made."""
+    folder = work / STORE
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def write_lock(work: Path, platform: str, languages: dict[str, Any]) -> Pointer:
+    """Write the task's lock of `languages` for `platform` as its set
+    `task`, and return the environment input naming it."""
+    lock = {"version": 4, "prefix": "/env", "sets": {"task": {platform: languages}}}
+    (work / TASK).mkdir(parents=True, exist_ok=True)
+    (work / TASK / "lock.json").write_text(json.dumps(lock))
+    return Pointer({"task": "lock.json", "set": "task"})
 
 
 def declaration(form: str = "one") -> dict[str, Any]:
@@ -121,50 +276,79 @@ def returned_outcomes(function: Callable[..., object]) -> set[str]:
 
 
 def container_limits(
-    time_limit: float, memory_limit: float, items: int
+    cpu_time_limit: float | None,
+    memory_limit: float,
+    items: int,
+    wall_time_limit: float | None = None,
+    language: str = "python",
 ) -> dict[str, int]:
     """The container limits the harness gives a batch, from the declaration.
 
-    Each limit is raised by `limits_from` for the item's inputs, rounded up;
-    a batch's time and CPU are the per-item value times the number of items,
-    and its time has `once_time_ms` added once, for the compile.
+    Each limit is raised by each of its `limits_from` sources whose input
+    is given, the number its `values` gives a language, rounded up, the
+    largest winning; a batch's time and CPU are
+    the per-item value times the number of items, and its time has
+    `once_time_ms` added once, for the compile.
     """
     document = declaration()
-    inputs = {"time_limit": time_limit, "memory_limit": memory_limit}
+    inputs = {
+        "cpu_time_limit": cpu_time_limit,
+        "wall_time_limit": wall_time_limit,
+        "memory_limit": memory_limit,
+        "language": language,
+    }
     limits: dict[str, int] = {}
     for name, value in document["limits"].items():
         if name == "once_time_ms":
             continue
-        rule = document.get("limits_from", {}).get(name)
-        if rule:
-            raised = inputs[rule["input"]] * rule.get("scale", 1) + rule.get("add", 0)
-            value = max(value, math.ceil(raised))
-        limits[name] = value * items if name in ("time_ms", "cpu_ms") else value
+        for rule in document.get("limits_from", {}).get(name, []):
+            given = inputs[rule["input"]]
+            if isinstance(given, str):
+                given = rule["values"][given]
+            if given is not None:
+                raised = given * rule.get("scale", 1) + rule.get("add", 0)
+                value = max(value, math.ceil(raised))
+        limits[name] = value * items if name == "time_ms" else value
     limits["time_ms"] += document["limits"]["once_time_ms"]
     return limits
 
 
+def limits_of(work: Path) -> dict[str, int]:
+    """The container limits the harness gives the batch written in `work`,
+    from its first run's values."""
+    env = env_of(work)
+
+    def given(name: str) -> Any:
+        value = json.loads(env.get(f"PORT_{name}", "null"))
+        if isinstance(value, dict):
+            value = value["value"][0]
+        return value if value is None or name == "language" else float(value)
+
+    return container_limits(
+        given("cpu_time_limit"),
+        given("memory_limit"),
+        len(json.loads(env["RUNS"])),
+        given("wall_time_limit"),
+        given("language"),
+    )
+
+
 def step_flags(limits: dict[str, int]) -> list[str]:
     """The docker run flags an exec step container gets: privileged, so exec
-    can make its boxes, with the declared memory, pids and CPU-time limits,
-    one CPU, a `/tmp` mounted `noexec`, `nosuid` and `nodev`, as Docker
-    mounts the harness's, the tests' box users, that memory as the step's,
-    and the network Docker gives it, as a job's step has one. Under
-    root Docker, as on Docker Desktop and a CI machine, exec refuses to
-    start, so the tests start it through `USERNS`. The CPU time has
-    `once_time_ms` added, as the time has, for the work done once in exec's
-    own process: assembling an environment the machine's cache lacks.
+    can make its boxes, with the declared memory and pids limits, one CPU,
+    a `/tmp` mounted `noexec`, `nosuid` and `nodev`, as Docker mounts the
+    harness's, the tests' box users, that memory as the step's, and the
+    network Docker gives it, as a job's step has one. Under root Docker, as
+    on Docker Desktop and a CI machine, exec refuses to start, so the tests
+    start it through `USERNS`.
     """
     memory = f"{limits['memory_mb']}m"
-    once_ms = declaration()["limits"]["once_time_ms"]
-    cpu_seconds = math.ceil((limits["cpu_ms"] + once_ms) / 1000)
     return [
         "--privileged",
         *ISOLATE_LIMITS,
         f"--memory={memory}",
         f"--memory-swap={memory}",
         f"--pids-limit={limits['pids']}",
-        f"--ulimit=cpu={cpu_seconds}:{cpu_seconds}",
         "--cpus=1",
         "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m",
         f"--env=UNICON_BOX_USERS={BOX_USERS}",
@@ -196,75 +380,100 @@ def batch_inputs(
     work: Path,
     source: str | dict[str, str],
     items: list[tuple[str, str]],
-    time_limit: float = 1.0,
+    cpu_time_limit: float | None = 1.0,
     memory_limit: float = 64,
-    args: dict[str, str] | None = None,
-    files: dict[str, dict[str, bytes]] | None = None,
-    loads: dict[str, dict[str, bytes]] | None = None,
+    wall_time_limit: float | None = None,
+    data: Mapping[str, Mapping[str, bytes | Mapping[str, bytes]]] | None = None,
     manifest: dict[str, Any] | None = None,
-    self_reported: bool = False,
     language: str = "python",
 ) -> None:
-    """Write inputs.json, the program's source and one input per item under
-    `in/`, as the harness does: the source is the folder `in/1/source`
-    (`write_source`), in `language`, and the nth item's standard input
-    `in/<n + 1>/input`. A `manifest`, given every item, is
-    `in/manifest.json`, and `self_reported` is set on every item.
+    """Write the step's job for `batch_ports`."""
+    write_step(
+        work,
+        batch_ports(
+            work,
+            source,
+            items,
+            cpu_time_limit,
+            memory_limit,
+            wall_time_limit,
+            data,
+            manifest,
+            language,
+        ),
+    )
 
-    `items` are (run, standard input) pairs, all run under the same limits;
-    `args` gives the `args` input of the runs it names, and the others have
-    none; `files` and `loads` give each run they name its named files, by
-    name and content, under `in/<n + 1>/files/` and `in/<n + 1>/loads/`.
+
+def batch_ports(
+    work: Path,
+    source: str | dict[str, str],
+    items: list[tuple[str, str]],
+    cpu_time_limit: float | None = 1.0,
+    memory_limit: float = 64,
+    wall_time_limit: float | None = None,
+    data: Mapping[str, Mapping[str, bytes | Mapping[str, bytes]]] | None = None,
+    manifest: dict[str, Any] | None = None,
+    language: str = "python",
+) -> list[tuple[str, Ports]]:
+    """Write the files of the step's runs under `TASK`, as the job checks
+    them out, and return each run's ports: the program is the folder
+    `1/source/` (`write_source`), in `language`, and the nth item's input
+    its data file `input`, `<n + 1>/data/input`. A `manifest`, given every
+    item, is `manifest.yaml`.
+
+    `items` are (run, input) pairs, all run under the same limits,
+    a limit of none left out; `data` gives each run it names its other data
+    items, by name and content, under `<n + 1>/data/`: a file's bytes, or
+    a folder's files by name.
     """
-    (work / "in" / "1" / "source").mkdir(parents=True)
-    write_source(work / "in" / "1" / "source", source, language)
+    task = work / TASK
+    (task / "1" / "source").mkdir(parents=True)
+    write_source(task / "1" / "source", source, language)
     if manifest is not None:
-        (work / "in" / "manifest.json").write_text(json.dumps(manifest))
-    batch = []
-    for number, (run, stdin) in enumerate(items, 2):
-        (work / "in" / str(number)).mkdir()
-        (work / "in" / str(number) / "input").write_text(stdin)
-        inputs: dict[str, Any] = {
-            "source": {"folder": "in/1/source"},
+        (task / "manifest.yaml").write_text(json.dumps(manifest))
+    runs = []
+    for number, (run, text) in enumerate(items, 2):
+        folder = task / str(number) / "data"
+        folder.mkdir(parents=True)
+        given = {"input": text.encode(), **(data or {}).get(run, {})}
+        files = {}
+        for name, content in given.items():
+            path = f"{number}/data/{name}"
+            if isinstance(content, Mapping):
+                (task / path).mkdir()
+                for inner, each in content.items():
+                    (task / path / inner).write_bytes(each)
+                files[name] = Task(f"{path}/")
+            else:
+                (task / path).write_bytes(content)
+                files[name] = Task(path)
+        ports: Ports = {
+            "program": [Task("1/source/")],
             "language": language,
-            "stdin": {"file": f"in/{number}/input"},
-            "time_limit": time_limit,
+            "data": files,
             "memory_limit": memory_limit,
         }
-        if args and run in args:
-            inputs["args"] = args[run]
+        if cpu_time_limit is not None:
+            ports["cpu_time_limit"] = cpu_time_limit
+        if wall_time_limit is not None:
+            ports["wall_time_limit"] = wall_time_limit
         if manifest is not None:
-            inputs["manifest"] = {"file": "in/manifest.json"}
-        if self_reported:
-            inputs["self_reported"] = True
-        for port, given in (("files", files), ("loads", loads)):
-            if given and run in given:
-                folder = work / "in" / str(number) / port
-                folder.mkdir()
-                for name, content in given[run].items():
-                    (folder / name).write_bytes(content)
-                inputs[port] = {
-                    "files": {
-                        name: {"file": f"in/{number}/{port}/{name}"}
-                        for name in given[run]
-                    }
-                }
-        batch.append({"run": run, "inputs": inputs})
-    document = {"schema_version": SCHEMA_VERSION, "batch": batch}
-    attach(work, document)
-    (work / "inputs.json").write_text(json.dumps(document))
+            ports["manifest"] = Task("manifest.yaml")
+        runs.append((run, ports))
+    attach(work, runs)
+    return runs
 
 
 def peek_input(work: str) -> str:
-    """The standard input of a `peek` run after a first run: the paths it
+    """The input of a `peek` run after a first run: the paths it
     tries to read, which are the other run's output and input, the step's own
     files and directories, the container's own `/etc`, its own /tmp, and one
     system file.
     """
     paths = [
         f"{work}/out/1/output",
-        f"{work}/in/2/input",
-        f"{work}/inputs.json",
+        f"{work}/in/task/2/data/input",
+        f"{work}/env.json",
         f"{work}/out",
         work,
         "/etc/resolv.conf",
@@ -280,8 +489,8 @@ def peeked(work: str) -> list[str]:
     system file."""
     return [
         f"refused {work}/out/1/output 2",
-        f"refused {work}/in/2/input 2",
-        f"refused {work}/inputs.json 2",
+        f"refused {work}/in/task/2/data/input 2",
+        f"refused {work}/env.json 2",
         f"refused {work}/out 2",
         f"refused {work} 2",
         "refused /etc/resolv.conf 2",
@@ -296,15 +505,26 @@ def by_run(result: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 
 def printed(work: Path, outputs: dict[str, Any]) -> str:
-    """What one item's program printed, from the file its `output` names."""
-    return (work / str(outputs["output"]["file"])).read_text()
+    """What one item's program printed, the `stdout` of its `output`."""
+    return (work / str(outputs["output"]["folder"]) / "stdout").read_text()
+
+
+def outbox_of(work: Path, output: dict[str, Any]) -> dict[str, str]:
+    """Every file of an `output` folder but `stdout`, by its path in it."""
+    folder = work / str(output["folder"])
+    return {
+        str(path.relative_to(folder)): path.read_text()
+        for path in sorted(folder.rglob("*"))
+        if path.is_file() and path != folder / "stdout"
+    }
 
 
 PROGRAM = """
 import os, signal, sys, time
-case = sys.stdin.readline().strip()
+given = open("/data/input", errors="surrogateescape")
+case = given.readline().strip()
 if case == "double":
-    print(int(sys.stdin.readline()) * 2)
+    print(int(given.readline()) * 2)
 elif case == "spin":
     while True:
         pass
@@ -321,11 +541,9 @@ elif case == "flood":
 elif case == "fail":
     print("partial")
     sys.exit(3)
-elif case == "argv":
-    print(repr(sys.argv[1:]))
 elif case == "escape":
-    work = sys.stdin.readline().strip()
-    for path in (work + "/escaped", work + "/inputs.json", "/tmp/escaped"):
+    work = given.readline().strip()
+    for path in (work + "/escaped", work + "/env.json", "/tmp/escaped"):
         try:
             open(path, "w").close()
             print("wrote", path)
@@ -334,7 +552,7 @@ elif case == "escape":
     open("here", "w").write("fine")
     print("cwd", sorted(os.listdir(".")))
 elif case == "peek":
-    for path in sys.stdin.read().split():
+    for path in given.read().split():
         try:
             if os.path.isdir(path):
                 os.listdir(path)
@@ -350,10 +568,10 @@ elif case == "linger":
         os._exit(0)
     print("left one behind")
 elif case == "chmod":
-    work = sys.stdin.readline().strip()
+    work = given.readline().strip()
     print("changed")
     sys.stdout.flush()
-    for path in (work + "/out/1", work + "/out", work + "/in/3/input", work):
+    for path in (work + "/out/1", work + "/out", work + "/in/task/3/data/input", work):
         try:
             os.chmod(path, 0)
         except OSError:
@@ -484,7 +702,7 @@ elif case == "interrupt":
 elif case == "leave-sysv":
     import ctypes
     libc = ctypes.CDLL(None, use_errno=True)
-    kind, count = sys.stdin.readline().split()
+    kind, count = given.readline().split()
     made = 0
     for key in range(0x5EED0000, 0x5EED0000 + int(count)):
         if kind == "shm":
@@ -495,7 +713,7 @@ elif case == "leave-sysv":
             made += libc.semget(key, 1, 0o1600) >= 0
     print("made", kind, made)
 elif case == "find-sysv":
-    kind = sys.stdin.readline().strip()
+    kind = given.readline().strip()
     with open("/proc/sysvipc/" + kind) as table:
         print("found", kind, len(table.read().splitlines()) - 1)
 elif case == "mark":
@@ -503,7 +721,7 @@ elif case == "mark":
     os.utime(sys.argv[0], (1000000000, 1000000000))
     print("marked")
 elif case == "bury":
-    megabytes = int(sys.stdin.readline())
+    megabytes = int(given.readline())
     for _ in range(17):
         os.mkdir("a" * 255)
         os.chdir("a" * 255)
@@ -516,7 +734,7 @@ elif case == "bury":
     os.chmod("box", 0)
     print("buried", megabytes)
 elif case == "folders":
-    for number in range(int(sys.stdin.readline())):
+    for number in range(int(given.readline())):
         os.mkdir(f"f{number}")
     print("made them")
 elif case == "free":
@@ -526,7 +744,7 @@ elif case == "lock-scratch":
     for path, mode in (
         (os.path.dirname(os.path.abspath(sys.argv[0])), 0o500),
         (sys.argv[0], 0),
-        ("/work/in/1/source/main.py", 0),
+        ("/work/in/task/1/source/main.py", 0),
     ):
         try:
             os.chmod(path, mode)
@@ -544,17 +762,31 @@ elif case == "find-mq":
     found = libc.mq_open(b"/leak", os.O_RDONLY)
     print("found" if found >= 0 else "none", ctypes.get_errno() if found < 0 else 0)
 elif case == "named":
-    for name in sorted(os.listdir(".")):
-        with open(name, "rb") as stream:
+    for name in sorted(os.listdir("/data")):
+        with open("/data/" + name, "rb") as stream:
             data = stream.read()
-        mode = oct(os.stat(name).st_mode & 0o777)
+        mode = oct(os.stat("/data/" + name).st_mode & 0o777)
         print(name, mode, len(data), data[:16].decode(errors="replace").strip())
-    for name in sys.stdin.read().split():
+    mounts = [line.split() for line in open("/proc/self/mountinfo")]
+    print("ro", any(f[4] == "/data" and "ro" in f[5].split(",") for f in mounts))
+    for name in given.read().split():
         try:
-            open(name, "w").close()
+            open("/data/" + name, "w").close()
             print("wrote", name)
         except OSError as error:
             print("refused", name, error.errno)
+elif case == "big":
+    with open("/data/big", "rb") as stream:
+        stream.seek(-4096, os.SEEK_END)
+        print(stream.tell() + len(stream.read()))
+    tmp = os.statvfs("/tmp")
+    print(tmp.f_blocks * tmp.f_frsize < 1 << 30)
+    mounts = [line.split() for line in open("/proc/self/mountinfo")]
+    print("ro", any(f[4] == "/data" and "ro" in f[5].split(",") for f in mounts))
+    try:
+        open("/data/big", "ab").close()
+    except OSError as error:
+        print("refused", error.errno)
 elif case == "notify":
     import ctypes, errno
 
@@ -603,15 +835,16 @@ elif case == "filter":
     for name in ("NoNewPrivs", "Seccomp", "Seccomp_filters", "CapPrm", "CapEff"):
         print(name, status[name].strip())
 elif case == "spoil":
-    os.chmod("answer", 0o644)
-    with open("answer", "w") as stream:
-        stream.write("spoiled")
-    os.remove("answer")
+    for action in (
+        lambda: os.chmod("/data/answer", 0o644),
+        lambda: open("/data/answer", "w").write("spoiled"),
+        lambda: os.remove("/data/answer"),
+    ):
+        try:
+            action()
+        except OSError as error:
+            print("refused", error.errno)
     print("spoiled")
-elif case == "load":
-    sys.path.insert(0, os.getcwd())
-    import solution
-    print(solution.answer())
 elif case == "sockets":
     import ctypes
     import socket
@@ -653,7 +886,7 @@ elif case == "find-key":
         print("listed", "left" in keys.read())
 elif case == "devices":
     print("dev", sorted(os.listdir("/dev")))
-    for path in sys.stdin.read().split():
+    for path in given.read().split():
         try:
             os.close(os.open(path, os.O_RDONLY))
             print("opened", path)
@@ -669,7 +902,7 @@ elif case == "find-files":
         print(path, os.path.exists(path))
     print("box", sorted(os.listdir("/box")))
 elif case == "fill":
-    folder = sys.stdin.readline().strip()
+    folder = given.readline().strip()
     written = 0
     with open(os.path.join(folder, "fill"), "wb") as stream:
         while True:
@@ -677,7 +910,7 @@ elif case == "fill":
             stream.flush()
             written += 1
 elif case == "files":
-    folder = sys.stdin.readline().strip() or "."
+    folder = given.readline().strip() or "."
     made = 0
     try:
         while True:
@@ -696,15 +929,9 @@ elif case == "nest":
     except OSError as error:
         # Most of the box's 60,000 inodes. An earlier ENOSPC is not the cap.
         print("nested", error.errno, made > 50_000)
-elif case == "append-stdin":
-    try:
-        with open("/proc/self/fd/0", "a") as again:
-            again.write("changed")
-        print("appended")
-    except OSError as error:
-        print("refused", error.errno)
-elif case == "stdin-path":
-    print(os.readlink("/proc/self/fd/0"), sys.stdin.read().strip())
+elif case == "stdin":
+    import stat
+    print(repr(sys.stdin.read()), stat.S_ISCHR(os.fstat(0).st_mode))
 elif case == "child-memory":
     child = os.fork()
     if child == 0:
@@ -715,7 +942,7 @@ elif case == "child-memory":
     print("waited")
 elif case == "read-input":
     read = 0
-    while chunk := sys.stdin.buffer.read(2**20):
+    while chunk := given.buffer.read(2**20):
         read += len(chunk)
     print("read", round(read / 2**20))
 elif case == "fork-hold":
@@ -741,50 +968,74 @@ elif case == "fork-bomb":
             children += 1
     except OSError as error:
         print("stopped", error.errno, children < 128)
-elif case == "report":
-    folder = os.environ["UNICON_REPORT"]
-    for line in sys.stdin.read().splitlines():
+elif case == "values":
+    for line in given.read().splitlines():
         name, _, value = line.partition(" ")
-        with open(os.path.join(folder, name), "w") as stream:
+        with open(os.path.join("/box/out", name), "w") as stream:
             stream.write(value + "\\n")
-    print("reported")
-elif case == "report-then-fail":
-    with open(os.path.join(os.environ["UNICON_REPORT"], "verdict"), "w") as stream:
-        stream.write("0\\n")
+    print("wrote")
+elif case == "values-then-fail":
+    with open("/box/out/score", "w") as stream:
+        stream.write("1\\n")
     sys.exit(1)
-elif case == "report-link":
-    target = sys.stdin.readline().strip()
-    folder = os.environ["UNICON_REPORT"]
-    open(os.path.join(folder, "verdict"), "w").write("0")
-    os.symlink(target, os.path.join(folder, "message"))
+elif case == "outbox":
+    os.makedirs("/box/out/plots/inner")
+    open("/box/out/notes.txt", "w").write("kept\\n")
+    open("/box/out/plots/one.svg", "w").write("<svg/>")
+    open("/box/out/plots/inner/two", "w").write("2")
+    os.link("/box/out/notes.txt", "/box/out/again.txt")
+    open("/box/out/stdout", "w").write("forged\\n")
+    os.symlink("notes.txt", "/box/out/link")
+    os.symlink("/etc", "/box/out/plots/folder-link")
+    os.mkfifo("/box/out/fifo")
+    open("/box/out/.hidden", "w").write("x")
+    open(b"/box/out/\\xff", "w").write("x")
+    print("printed")
+elif case == "outbox-size":
+    printed, left = (int(word) for word in given.readline().split())
+    sys.stdout.write("y" * printed)
+    sys.stdout.flush()
+    with open("/box/out/left", "wb") as stream:
+        stream.write(b"z" * left)
+    open("/box/out/kept", "w").write("kept")
+elif case == "outbox-files":
+    files, folders = (int(word) for word in given.readline().split())
+    for number in range(folders):
+        os.mkdir(f"/box/out/d{number}")
+    for number in range(files):
+        open(f"/box/out/f{number}", "w").close()
+    print("made them")
+elif case == "outbox-where":
+    print("outbox", os.listdir("/box/out"), os.access("/box/out", os.W_OK))
+elif case == "outbox-link":
+    target = given.readline().strip()
+    open("/box/out/score", "w").write("1")
+    os.symlink(target, "/box/out/message")
     print("linked")
-elif case == "report-swap":
-    target = sys.stdin.readline().strip()
-    folder = os.environ["UNICON_REPORT"]
-    os.rename(folder, folder + "-gone")
-    os.symlink(target, folder)
+elif case == "outbox-swap":
+    target = given.readline().strip()
+    os.rename("/box/out", "/box/out-gone")
+    os.symlink(target, "/box/out")
     print("swapped")
-elif case == "report-bad-name":
-    folder = os.environ["UNICON_REPORT"].encode()
-    open(folder + b"/verdict", "w").write("0")
-    open(folder + b"/\\xff", "w").write("x")
-elif case == "report-hardlink":
-    target = sys.stdin.readline().strip()
-    folder = os.environ["UNICON_REPORT"]
-    open(os.path.join(folder, "verdict"), "w").write("0")
-    open(os.path.join(folder, "score"), "w").write("1")
+elif case == "outbox-hardlink":
+    target = given.readline().strip()
     try:
-        os.link(target, os.path.join(folder, "message"))
+        os.link(target, "/box/out/message")
         print("linked")
     except OSError as error:
         print("refused", error.errno)
-elif case == "report-where":
-    folder = os.environ.get("UNICON_REPORT")
-    print("report", folder is not None and not folder.startswith(os.getcwd()))
-    print("empty", os.listdir(folder) == [] if folder else None)
-    open(os.path.join(folder, "verdict"), "w").write("0")
-elif case == "no-report":
-    print("report", os.environ.get("UNICON_REPORT"))
+elif case == "data-tree":
+    for root, _, files in sorted(os.walk("/data")):
+        mode = oct(os.stat(root).st_mode & 0o777)
+        print(root, mode, sorted(files))
+        for name in sorted(files):
+            path = os.path.join(root, name)
+            mode = oct(os.stat(path).st_mode & 0o777)
+            print(" ", name, mode, open(path).read().strip())
+    try:
+        open("/data/tests/one", "w").close()
+    except OSError as error:
+        print("refused", error.errno)
 elif case == "read-mark":
     try:
         print("attribute", os.getxattr(sys.argv[0], "user.leak").decode())
@@ -799,13 +1050,22 @@ SIBLING_VERDICT = (
     ROOT.parent / "deploy/devseed/workflows/judgekit/interactive/v1/verdict"
 )
 
-GUESSES = {"reports": {"guesses": {"better": "lower", "at_least": 1}}}
-"""The manifest of `JUDGE`'s guessing game: how many guesses the entrant
-took."""
+GUESSES = {
+    "values": {
+        "verdict": {
+            "type": "outcome",
+            "outcomes": {"accepted": "green", "wrong_answer": "red"},
+        },
+        "message": {"type": "text", "optional": True},
+        "guesses": {"better": "lower", "at_least": 1, "optional": True},
+    }
+}
+"""The manifest of `JUDGE`'s guessing game: its verdict, `accepted` or
+`wrong_answer`, what it says of it, and how many guesses the entrant took."""
 
-NOTES: dict[str, Any] = {"reports": {}}
-"""A manifest declaring no report, for a test program that says what it saw
-in its `message`."""
+NOTES: dict[str, Any] = {"values": {"message": {"type": "text"}}}
+"""The manifest of a test program that says what it saw in its
+`message`."""
 
 SECRET = {"secret": b"737\n"}
 """The judge's hidden input for the guessing game: the number to guess."""
@@ -816,15 +1076,17 @@ GAME_LINKS = ["entrant -> judge", "judge -> entrant"]
 @dataclass(frozen=True)
 class Spec:
     """One program of a test item: its source, which exec compiles, in its
-    language, its arguments, limits and named files, by name and content,
-    the manifest it is given, and whether it stops the others."""
+    language, the words it reads from its data file `args`, its limits, a
+    limit of none left out, its other data files, by name and content, the
+    manifest it is given, and whether it stops the others."""
 
     source: str
     args: str
     language: str = "python"
-    time_limit: float = 1.0
+    cpu_time_limit: float | None = 1.0
     memory_limit: float = 64
-    files: dict[str, bytes] = field(default_factory=dict)
+    wall_time_limit: float | None = None
+    data: dict[str, bytes] = field(default_factory=dict)
     manifest: dict[str, Any] | None = None
     stops_others: bool = False
 
@@ -837,85 +1099,94 @@ TestItem = tuple[str, Programs, list[str]]
 def programs_container_limits(items: list[TestItem]) -> dict[str, int]:
     """The container limits the harness gives a batch, from the declaration.
 
-    Each limit is raised by `limits_from` for each item's programs, the sum
-    or the largest of a number each takes, rounded up; a batch's time and
-    CPU are summed over its items, and the others are the largest. The
-    time has `once_time_ms` added once, for the compile.
+    Each limit is raised by each of its `limits_from` sources, the sum or
+    the largest of a number the item's programs take, or its `values` gives
+    their language, over those that give it, rounded up, the largest
+    winning; a batch's time and CPU are summed
+    over its items, and the others are the largest. The time has
+    `once_time_ms` added once, for the compile.
     """
     document = declaration("programs")
     limits: dict[str, int] = {}
     for name, floor in document["limits"].items():
         if name == "once_time_ms":
             continue
-        rule = document.get("limits_from", {}).get(name)
         values = []
         for _, programs, _ in items:
             value = floor
-            if rule:
+            for rule in document.get("limits_from", {}).get(name, []):
                 over = rule.get("sum") or rule.get("max")
                 numbers = [
-                    getattr(spec, over.split(".")[1]) for spec in programs.values()
+                    rule["values"][number] if "values" in rule else number
+                    for spec in programs.values()
+                    if (number := getattr(spec, over.split(".")[1])) is not None
                 ]
+                if not numbers:
+                    continue
                 total = sum(numbers) if "sum" in rule else max(numbers)
                 raised = total * rule.get("scale", 1) + rule.get("add", 0)
-                value = max(floor, math.ceil(raised))
+                value = max(value, math.ceil(raised))
             values.append(value)
-        limits[name] = sum(values) if name in ("time_ms", "cpu_ms") else max(values)
+        limits[name] = sum(values) if name == "time_ms" else max(values)
     limits["time_ms"] += document["limits"]["once_time_ms"]
     return limits
 
 
 def programs_batch_inputs(work: Path, items: list[TestItem]) -> None:
-    """Write inputs.json and every source and file under `in/`, as the
-    harness does: each source once, as the folder `in/programs/<k>`, and
-    the `n`th item's program `p`'s named files and manifest under
-    `in/<n>/<p>/`.
+    """Write the step's job for `programs_batch_ports`."""
+    write_step(work, programs_batch_ports(work, items))
+
+
+def programs_batch_ports(work: Path, items: list[TestItem]) -> list[tuple[str, Ports]]:
+    """Write every source and file of the step's runs under `TASK`, as the
+    job checks them out, and return each run's ports: each source once, as
+    the folder `programs/<k>/`, and the `n`th item's program `p`'s data
+    files, `args` among them, and manifest under `<n>/<p>/`.
     """
+    task = work / TASK
     stored: dict[tuple[str, str], str] = {}
-    (work / "in" / "programs").mkdir(parents=True)
-    batch = []
+    (task / "programs").mkdir(parents=True)
+    runs = []
     for number, (run, programs, links) in enumerate(items, 1):
         given: dict[str, Any] = {}
         for name, spec in programs.items():
             written = (spec.language, spec.source)
             if written not in stored:
-                path = f"in/programs/{len(stored)}"
-                (work / path).mkdir()
-                write_source(work / path, spec.source, spec.language)
+                path = f"programs/{len(stored)}"
+                (task / path).mkdir()
+                write_source(task / path, spec.source, spec.language)
                 stored[written] = path
-            folder = work / "in" / str(number) / name
+            folder = task / str(number) / name
             folder.mkdir(parents=True)
             inputs: dict[str, Any] = {
-                "source": {"folder": stored[written]},
+                "program": [Task(f"{stored[written]}/")],
                 "language": spec.language,
-                "time_limit": spec.time_limit,
                 "memory_limit": spec.memory_limit,
             }
-            if spec.args:
-                inputs["args"] = spec.args
-            if spec.files:
-                (folder / "files").mkdir()
-                for file_name, content in spec.files.items():
-                    (folder / "files" / file_name).write_bytes(content)
-                inputs["files"] = {
-                    "files": {
-                        file_name: {"file": f"in/{number}/{name}/files/{file_name}"}
-                        for file_name in spec.files
-                    }
-                }
+            if spec.cpu_time_limit is not None:
+                inputs["cpu_time_limit"] = spec.cpu_time_limit
+            if spec.wall_time_limit is not None:
+                inputs["wall_time_limit"] = spec.wall_time_limit
+            data = {"args": spec.args.encode()} | spec.data
+            (folder / "data").mkdir()
+            for file_name, content in data.items():
+                (folder / "data" / file_name).write_bytes(content)
+            inputs["data"] = {
+                file_name: Task(f"{number}/{name}/data/{file_name}")
+                for file_name in data
+            }
             if spec.manifest is not None:
-                (folder / "manifest.json").write_text(json.dumps(spec.manifest))
-                inputs["manifest"] = {"file": f"in/{number}/{name}/manifest.json"}
+                (folder / "manifest.yaml").write_text(json.dumps(spec.manifest))
+                inputs["manifest"] = Task(f"{number}/{name}/manifest.yaml")
             if spec.stops_others:
                 inputs["stops_others"] = True
             given[name] = inputs
-        entry: dict[str, Any] = {"programs": {"programs": given}}
+        ports: Ports = {"programs": given}
         if links:
-            entry["links"] = links
-        batch.append({"run": run, "inputs": entry})
-    document = {"schema_version": SCHEMA_VERSION, "batch": batch}
-    attach(work, document)
-    (work / "inputs.json").write_text(json.dumps(document))
+            ports["links"] = links
+        runs.append((run, ports))
+    attach(work, runs)
+    return runs
 
 
 def facts_of(work: Path, outputs: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -936,15 +1207,15 @@ def game(entrant: str, judge: str = "guess", **limits: float) -> Programs:
         "entrant": Spec(
             ENTRANT,
             entrant,
-            time_limit=limits.get("entrant_time_limit", 1.0),
+            cpu_time_limit=limits.get("entrant_time_limit", 1.0),
             memory_limit=limits.get("entrant_memory_limit", 64),
         ),
         "judge": Spec(
             JUDGE,
             judge,
-            time_limit=limits.get("judge_time_limit", 2.0),
+            cpu_time_limit=limits.get("judge_time_limit", 2.0),
             memory_limit=limits.get("judge_memory_limit", 64),
-            files=SECRET,
+            data=SECRET,
             manifest=GUESSES,
         ),
     }
@@ -953,12 +1224,14 @@ def game(entrant: str, judge: str = "guess", **limits: float) -> Programs:
 ENTRANT = r"""
 import os, sys, time
 
-case = sys.argv[1]
+case = open("/data/args").read().split()[0]
+if os.path.exists("/pipes/to_judge"):
+    to_judge, from_judge = open("/pipes/to_judge", "w"), open("/pipes/from_judge")
 
 
 def ask(guess):
-    print(guess, flush=True)
-    return sys.stdin.readline().strip()
+    print(guess, file=to_judge, flush=True)
+    return from_judge.readline().strip()
 
 
 def search(spin=0.0):
@@ -988,6 +1261,11 @@ elif case == "leave":
     pass
 elif case == "fail":
     sys.exit(3)
+elif case == "hang-up":
+    from_judge.read(1)
+elif case == "hang-up-fail":
+    from_judge.read(1)
+    sys.exit(3)
 elif case == "crash":
     search()
     sys.exit(3)
@@ -998,59 +1276,62 @@ elif case == "grow":
     while True:
         blocks.append(b"x" * (8 * 1024 * 1024))
 elif case == "unflushed":
-    sys.stdout.write("500\n")
-    sys.stdin.readline()
+    to_judge.write("500\n")
+    from_judge.readline()
 """
-"""The entrant, the case it plays its first argument: `guess` finds
-`JUDGE`'s number by halving; `slow` does too, too slowly; `wrong` guesses 1
-for ever; `leave` exits at once and `fail` exits 3 at once; `crash`
-guesses right and exits 3; `sleep` waits for nothing; `grow` takes memory
-without end; `unflushed` writes its guess without flushing it and waits for
-an answer that never comes."""
+"""The entrant, the case it plays the first word of its `args`, talking to
+`JUDGE` through `/pipes/to_judge` and `/pipes/from_judge` when it has them:
+`guess` finds the judge's number by halving; `slow` does too, too slowly;
+`wrong` guesses 1 for ever; `leave` exits at once and `fail` exits 3 at
+once; `hang-up` reads the judge's first byte and exits, and `hang-up-fail`
+exits 3 then; `crash` guesses right and exits 3; `sleep` waits for nothing;
+`grow` takes memory without end; `unflushed` writes its guess without
+flushing it and waits for an answer that never comes."""
 
 JUDGE = r'''
 import os, signal, sys, time
 
-case = sys.argv[1]
-report = os.environ["UNICON_REPORT"]
+case = open("/data/args").read().split()[0]
+to_entrant = open("/pipes/to_entrant", "w")
+from_entrant = open("/pipes/from_entrant")
 
 
 def put(name, value):
-    with open(os.path.join(report, name), "w") as stream:
+    with open(os.path.join("/box/out", name), "w") as stream:
         stream.write(f"{value}\n")
 
 
-def judge(verdict, message, **reports):
+def judge(verdict, message, **values):
     put("verdict", verdict)
     put("message", message)
-    for name, value in reports.items():
+    for name, value in values.items():
         put(name, value)
 
 
 def tell(text):
     """Answer the entrant, which judges it on a closed pipe: it left."""
     try:
-        print(text, flush=True)
+        print(text, file=to_entrant, flush=True)
     except BrokenPipeError:
-        judge(1, "the program left")
+        judge("wrong_answer", "the program left")
         os._exit(0)
 
 
 if case == "guess":
-    secret = int(open("secret").read())
+    secret = int(open("/data/secret").read())
     for guesses in range(1, 21):
-        line = sys.stdin.readline()
+        line = from_entrant.readline()
         if not line.strip():
-            judge(1, "the program stopped guessing")
+            judge("wrong_answer", "the program stopped guessing")
             break
         guess = int(line)
         if guess == secret:
-            judge(0, "found", guesses=guesses)
+            judge("accepted", "found", guesses=guesses)
             tell("correct")
             break
         tell("higher" if guess < secret else "lower")
     else:
-        judge(1, "too many guesses")
+        judge("wrong_answer", "too many guesses")
     os._exit(0)
 elif case == "crash":
     sys.exit(3)
@@ -1060,77 +1341,72 @@ elif case == "grow":
         blocks.append(b"x" * (8 * 1024 * 1024))
 elif case == "pipe":
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)
-    time.sleep(0.3)
-    sys.stdout.write("y" * (1 << 20))
-    sys.stdout.flush()
-    judge(0, "it read it all", guesses=1)
+    to_entrant.write("y" * (1 << 20))
+    to_entrant.flush()
+    judge("accepted", "it read it all", guesses=1)
 elif case == "pipe-python":
-    time.sleep(0.3)
-    sys.stdout.write("y" * (1 << 20))
-    sys.stdout.flush()
+    to_entrant.write("y" * (1 << 20))
+    to_entrant.flush()
 elif case in ("farewell", "farewell-native"):
     if case == "farewell-native":
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)
-    secret = int(open("secret").read())
+    secret = int(open("/data/secret").read())
     guesses = 1
-    while (guess := int(sys.stdin.readline())) != secret:
-        print("higher" if guess < secret else "lower", flush=True)
+    while (guess := int(from_entrant.readline())) != secret:
+        print("higher" if guess < secret else "lower", file=to_entrant, flush=True)
         guesses += 1
-    judge(0, "found", guesses=guesses)
-    print("correct", flush=True)
+    judge("accepted", "found", guesses=guesses)
+    print("correct", file=to_entrant, flush=True)
     time.sleep(0.3)
-    sys.stdout.write("bye " * (1 << 18))
-    sys.stdout.flush()
+    to_entrant.write("bye " * (1 << 18))
+    to_entrant.flush()
 elif case == "judge-pipe":
-    judge(1, "no")
+    judge("wrong_answer", "no")
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)
-    time.sleep(0.3)
-    sys.stdout.write("y" * (1 << 20))
-    sys.stdout.flush()
+    to_entrant.write("y" * (1 << 20))
+    to_entrant.flush()
 elif case == "judge-wait":
-    judge(1, "no")
+    judge("wrong_answer", "no")
     time.sleep(60)
 elif case == "accept-now":
-    judge(0, "yes", guesses=1)
+    judge("accepted", "yes", guesses=1)
 elif case == "accept-wait":
-    judge(0, "yes", guesses=1)
+    judge("accepted", "yes", guesses=1)
     time.sleep(60)
 elif case == "no-verdict":
     put("message", "forgot")
 elif case == "bad-number":
-    judge(0, "counted", guesses=0)
+    judge("accepted", "counted", guesses=0)
 elif case == "word":
-    sys.stdin.readline()
+    from_entrant.readline()
     judge("time_limit", "too slow")
 '''
-"""The judge, the case it plays its first argument: `guess` holds the
-number in its `secret` file and answers each guess `higher`, `lower` or
-`correct`, reporting how many it took, and a wrong answer after 20 or when
-the entrant stops; `pipe` sleeps, then writes 1 MB with `SIGPIPE` as a
-native program has it, and judges `0` if it lives; `pipe-python` does
-the same as Python has it, so the write raises and it exits 1, with no
-verdict; `farewell` plays `guess`, then after its `0` writes 1 MB of
-goodbye to the entrant that has gone, and raises, and `farewell-native`
-dies of `SIGPIPE` doing so; `judge-pipe` does as `pipe` after a `1`;
-`crash` exits 3; `grow` takes memory without end; `judge-wait` writes a
-`1` and waits; `accept-now` judges `0` and exits; `accept-wait` judges `0`
-and waits; `no-verdict` and `bad-number` write a report that does not
-hold; `word` reads a line and judges `time_limit`."""
+"""The judge, the case it plays the first word of its `args`, talking to
+the entrant through `/pipes/to_entrant` and `/pipes/from_entrant`: `guess`
+holds the number in its `secret` data file and answers each guess `higher`,
+`lower` or `correct`, reporting how many it took, and a wrong answer after
+20 or when the entrant stops; `pipe` writes 1 MB with
+`SIGPIPE` as a native program has it, and judges `accepted` if it lives;
+`pipe-python` does the same as Python has it, so the write raises and it
+exits 1, with no verdict; `farewell` plays `guess`, then after its
+`accepted` writes 1 MB of goodbye to the entrant that has gone, and raises,
+and `farewell-native` dies of `SIGPIPE` doing so; `judge-pipe` does as
+`pipe` after a `wrong_answer`; `crash` exits 3; `grow` takes memory without
+end; `judge-wait` writes a `wrong_answer` and waits; `accept-now` judges
+`accepted` and exits; `accept-wait` judges `accepted` and waits;
+`no-verdict` and `bad-number` write values that do not hold; `word` reads
+a line and gives `time_limit`, a verdict it does not list."""
 
 PROGRAMS_PROGRAM = r'''
 import errno, json, os, sys, time
 
-case = sys.argv[1]
-words = sys.argv[2:]
+case, *words = open("/data/args").read().split()
 
 
 def note(text):
-    """Say what this program saw, as its report's message."""
-    folder = os.environ["UNICON_REPORT"]
-    with open(os.path.join(folder, "message"), "w") as stream:
+    """Say what this program saw, as its message."""
+    with open("/box/out/message", "w") as stream:
         stream.write(text)
-    with open(os.path.join(folder, "verdict"), "w") as stream:
-        stream.write("0")
 
 
 def attempt(action):
@@ -1141,31 +1417,68 @@ def attempt(action):
         return errno.errorcode[error.errno]
 
 
+def pipes(way, mode="r"):
+    """This program's pipes one way, `to` or `from`, opened."""
+    names = sorted(os.listdir("/pipes"))
+    return [open(f"/pipes/{name}", mode) for name in names if name.startswith(way)]
+
+
+def send(text):
+    """Write a line to each pipe out, or print it when there is none."""
+    for stream in pipes("to_", "w") or [sys.stdout]:
+        print(text, file=stream, flush=True)
+
+
+def receive():
+    """A line from the first pipe in, or nothing when there is none."""
+    found = pipes("from_")
+    return found[0].readline().strip() if found else ""
+
+
 if case == "say":
-    print(words[0], flush=True)
+    send(words[0])
 elif case == "add":
-    print(sys.stdin.readline().strip(), words[0], flush=True)
+    send(f"{receive()} {words[0]}")
 elif case == "end":
-    note(sys.stdin.readline().strip())
+    note(receive())
 elif case == "ring":
-    print(words[0], flush=True)
-    note(sys.stdin.readline().strip())
+    send(words[0])
+    note(receive())
 elif case == "hub":
-    to_y, from_y = open("to_y", "w"), open("from_y")
-    print("a", flush=True)
-    to_y.write("b\n")
-    to_y.flush()
-    got = [sys.stdin.readline().strip(), from_y.readline().strip()]
+    to_y, to_z = open("/pipes/to_y", "w"), open("/pipes/to_z", "w")
+    print("a", file=to_z, flush=True)
+    print("b", file=to_y, flush=True)
+    got = [open(f"/pipes/from_{name}").readline().strip() for name in "zy"]
     note(f"{sorted(os.listdir('.'))} {sorted(os.listdir('/pipes'))} {got}")
+elif case == "late":
+    time.sleep(float(words[0]))
+    got = [stream.read() for stream in pipes("from_")]
+    sent = [
+        attempt(lambda: print("x", file=stream, flush=True))
+        for stream in pipes("to_", "w")
+    ]
+    note(f"{got} {sent}")
+elif case == "fds":
+    held = [number for number in map(int, os.listdir("/proc/self/fd")) if number > 2]
+    kinds = []
+    for number in sorted(held):
+        try:
+            kinds.append(os.readlink(f"/proc/self/fd/{number}")[:5])
+        except FileNotFoundError:
+            pass
+    note(json.dumps(kinds))
+elif case == "stdin":
+    import stat
+    note(f"{sys.stdin.read()!r} {stat.S_ISCHR(os.fstat(0).st_mode)}")
 elif case == "fill":
     with open("/tmp/fill", "wb") as stream:
         for _ in range(int(words[0])):
             stream.write(b"x" * (1024 * 1024))
             stream.flush()
-    print("full", flush=True)
+    send("full")
     time.sleep(60)
 elif case == "free":
-    sys.stdin.readline()
+    receive()
     found = os.statvfs("/tmp")
     free = found.f_bavail * found.f_frsize // (1024 * 1024)
     with open("/tmp/mine", "wb") as stream:
@@ -1176,14 +1489,14 @@ elif case == "hold":
     kept = bytearray(int(words[0]) * 1024 * 1024)
     for start in range(0, len(kept), 4096):
         kept[start] = 1
-    print("held", flush=True)
+    send("held")
     time.sleep(60)
 elif case == "small":
-    sys.stdin.readline()
+    receive()
     note("small")
 elif case == "grow":
     if words:
-        sys.stdin.readline()
+        receive()
     blocks = []
     while True:
         blocks.append(b"x" * (8 * 1024 * 1024))
@@ -1199,44 +1512,53 @@ elif case == "flood":
 elif case == "leave":
     pass
 elif case == "secret":
-    print("ready", flush=True)
+    send("ready")
     time.sleep(60)
 elif case == "pry":
-    sys.stdin.readline()
+    (given,) = pipes("from_")
+    given.readline()
     other = words[0]
     found = [
         attempt(lambda: open(f"/var/local/lib/isolate/{other}/box/run/secret").close()),
-        attempt(lambda: open("/proc/self/fd/0", "w").close()),
+        attempt(lambda: open(f"/proc/self/fd/{given.fileno()}", "w").close()),
         attempt(lambda: open("/proc/self/fd/1").close()),
     ]
     pids = sorted(int(entry) for entry in os.listdir("/proc") if entry.isdigit())
     others = [pid for pid in pids if pid != os.getpid()]
     tried = []
     for pid in others:
-        tried.append(attempt(lambda: open(f"/proc/{pid}/root/box/run/secret").close()))
+        tried.append(attempt(lambda: open(f"/proc/{pid}/root/data/secret").close()))
         tried.append(attempt(lambda: os.listdir(f"/proc/{pid}/fd")))
     note(json.dumps({"found": found, "seen": len(others), "tried": sorted(set(tried))}))
 elif case == "streams":
     found = [
         attempt(lambda: os.fchmod(1, 0o640)),
         attempt(lambda: open("/proc/self/fd/1").close()),
-        attempt(lambda: open("/proc/self/fd/0", "w").close()),
     ]
     note(json.dumps(found))
 elif case == "pipe-ways":
     found = [
-        attempt(lambda: open("to_b").close()),
-        attempt(lambda: open("from_b", "w").close()),
-        attempt(lambda: os.chmod("to_b", 0o666)),
+        attempt(lambda: open("/pipes/to_b").close()),
+        attempt(lambda: open("/pipes/from_b", "w").close()),
+        attempt(lambda: os.chmod("/pipes/from_b", 0o666)),
     ]
     note(f"{found}")
-elif case == "swap-report":
-    folder = os.environ["UNICON_REPORT"]
-    os.rename(folder, folder + "-gone")
-    os.symlink(words[0], folder)
-elif case == "link-report":
+elif case == "swap-outbox":
+    os.rename("/box/out", "/box/out-gone")
+    os.symlink(words[0], "/box/out")
+elif case == "link-outbox":
     note("linked")
-    os.symlink("/etc/hostname", os.path.join(os.environ["UNICON_REPORT"], "label"))
+    os.symlink("/etc/hostname", "/box/out/label")
+elif case == "leave-out":
+    with open("/box/out/big", "wb") as stream:
+        stream.write(b"x" * (int(words[0]) * 1024 * 1024))
+elif case == "leave-files":
+    for number in range(int(words[0])):
+        open(f"/box/out/f{number}", "w").close()
+elif case == "keep":
+    send(words[0])
+    with open("/box/out/kept.txt", "w") as stream:
+        stream.write("kept")
 elif case == "leave-tmp":
     open("/tmp/left", "w").write("left")
     note("left")
@@ -1273,7 +1595,6 @@ elif case == "fork-bomb":
             made += 1
     except OSError:
         note(f"stopped {made < 128}")
-    time.sleep(60)
 elif case == "dev":
     blocked = []
     for path in words:
@@ -1349,31 +1670,37 @@ elif case == "filter":
         found[name] = status[name].strip()
     note(json.dumps(found))
 '''
-"""The general test program, the case it plays its first argument and the
-rest its words: `say` prints a word; `add` reads a line and prints it with
-a word added; `end` notes the line it reads; `ring` prints a word and notes
-the line that comes back; `hub` opens `to_y` and `from_y`, writes to its
-standard output and `to_y`, reads its standard input and `from_y`, and
-notes them with its folders; `fill` writes megabytes into `/tmp`, says so
-and waits; `free` reads a line, then notes the room its own `/tmp` has and
-writes megabytes there; `hold` holds megabytes and waits; `small` reads a
-line and notes it; `grow`, after reading a line if it has a word, `sleep`,
-`spin`, `flood` and `leave` take memory, time or output, or leave; `secret`
-says it is ready and waits; `pry` reads a line, then tries another box's
-files, its own standard streams the wrong way, and each process it can
-see, its root and its open files, noting the errno of each and how many it
-saw; `pipe-ways` tries its named pipes the
-wrong way and changing one's mode; `link-report` leaves a link in its
-report; `streams` reads a line, then tries to change the mode of its
-standard output and to reopen its standard streams the wrong way, noting
-each errno; `swap-report` puts a link to its word where its report folder
-was; `leave-tmp` and `find-tmp` leave a file in `/tmp` and look for one;
-`fill-at` and `many-at` fill a folder with bytes or files until they
-cannot; `nest` nests folders until it cannot; `fork-bomb` forks until it
-cannot and notes whether it stopped under 128; `dev` lists
-`/dev` and tries to open each path given; `etc` lists `/etc`; `net` tries
-to connect out; `keyring` tries to add, find and use a key of its box
-user's keyrings; `notify` tries to make an inotify and a fanotify
-instance; `filter` tries to clear `no_new_privs` and to load a filter
-allowing every call, then to add a key and make an inotify instance, and
-notes its standing."""
+"""The general test program, the case it plays the first word of its data file
+`args` and the rest its words. A program sends a line to each of its pipes
+out, or prints it when it has none, and reads a line from its first pipe
+in. `say` sends a word; `add` reads a line and sends it with a word added;
+`end` notes the line it reads; `ring` sends a word and notes the line that
+comes back; `hub` writes to `to_z` and `to_y`, reads `from_z` and
+`from_y`, and notes them with its folders; `late` waits that many seconds,
+then reads each pipe in, writes a line to each pipe out and notes what it
+read and the errno of each write; `fds` notes the kind of each file it
+holds open beyond its standard three; `stdin` notes what its standard input
+holds and whether it is a device; `fill` writes megabytes into `/tmp`, says
+so and waits; `free` reads a line, then notes the room its own
+`/tmp` has and writes megabytes there; `hold` holds megabytes and waits;
+`small` reads a line and notes it; `grow`, after reading a line if it has a
+word, `sleep`, `spin`, `flood` and `leave` take memory, time or output, or
+leave; `secret` says it is ready and waits; `pry` reads a line, then tries
+another box's files, its pipe and its standard output the wrong way, and
+each process it can see, its root and its open files, noting the errno of
+each and how many it saw; `pipe-ways` tries its pipes the wrong way and
+changing one's mode; `link-outbox` leaves a link in its outbox; `streams`
+tries to change the mode of its standard output and to reopen it the
+wrong way, noting each errno; `swap-outbox`
+puts a link to its word where its outbox was; `keep` prints a word and
+leaves a file in its outbox; `leave-out` leaves megabytes in its outbox;
+`leave-files` leaves that many files in its outbox; `leave-tmp` and `find-tmp`
+leave a file in `/tmp` and look for one; `fill-at` and `many-at` fill
+a folder with bytes or files until they cannot; `nest` nests folders until
+it cannot; `fork-bomb` forks until it cannot and notes whether it stopped
+under 128; `dev` lists `/dev` and tries to open each path given; `etc`
+lists `/etc`; `net` tries to connect out; `keyring` tries to add, find and
+use a key of its box user's keyrings; `notify` tries to make an inotify and
+a fanotify instance; `filter` tries to clear `no_new_privs` and to load a
+filter allowing every call, then to add a key and make an inotify instance,
+and notes its standing."""

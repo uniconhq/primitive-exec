@@ -169,12 +169,20 @@ def class_path(lock: Lock) -> list[str]:
     return ["-cp", ":".join(jars)] if jars else []
 
 
-def command(sources: Sources, classes: str, lock: Lock) -> list[str]:
+def compiler_heap(memory_mb: int) -> str:
+    """A JVM compiler's heap option: half its box's `memory_mb`, the rest
+    left for the JVM's own memory, so a large compile collects garbage
+    rather than being killed at the box's limit."""
+    return f"-J-Xmx{memory_mb // 2}m"
+
+
+def command(sources: Sources, classes: str, lock: Lock, memory_mb: int) -> list[str]:
     """javac's command line, writing every source's classes under `classes`,
-    the locked jars on its class path."""
+    the locked jars on its class path, its heap within the box's
+    `memory_mb`."""
     return [
         "javac",
-        "-J-Xmx512m",
+        compiler_heap(memory_mb),
         "-J-XX:+UseSerialGC",
         "-J-XX:TieredStopAtLevel=1",
         "-J-XX:-UsePerfData",
@@ -191,12 +199,13 @@ def command(sources: Sources, classes: str, lock: Lock) -> list[str]:
     ]
 
 
-def kotlin_command(sources: Sources, jar: str, lock: Lock) -> list[str]:
+def kotlin_command(sources: Sources, jar: str, lock: Lock, memory_mb: int) -> list[str]:
     """kotlinc's command line, writing every source's classes into the jar
     `jar`, whose manifest names the class with main, the locked jars on its
-    class path."""
+    class path, its heap within the box's `memory_mb`."""
     return [
         "kotlinc",
+        compiler_heap(memory_mb),
         f"-J{JVM_THREADS}",
         "-J-XX:+UseSerialGC",
         "-nowarn",

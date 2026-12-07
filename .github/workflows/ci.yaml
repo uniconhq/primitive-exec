@@ -8,15 +8,79 @@ on:
 permissions:
   contents: read
 
-# The checks every primitive shares live in the runner repo, at the release
-# whose primitive contract this primitive is built against. runner-ref names
-# the same release: the workflow reads the contract and the declaration check
-# from it.
+# exec is checked out as `primitive-exec/` and the runner, at RUNNER_REF, as
+# `runner/` beside it: the tests find the contract at
+# ../runner/schemas/primitive.schema.json, and primitive.yaml is checked
+# against that same file.
+env:
+  RUNNER_REF: v0.13.0
+  PRIMITIVE_SCHEMA: ${{ github.workspace }}/runner/schemas/primitive.schema.json
+
 jobs:
-  ci:
-    uses: uniconhq/runner/.github/workflows/primitive-ci.yaml@v0.13.0 # zizmor: ignore[unpinned-uses] our own repo, pinned by release tag
-    with:
-      runner-ref: v0.13.0
+  checks:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: primitive-exec
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: primitive-exec
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: uniconhq/runner
+          ref: ${{ env.RUNNER_REF }}
+          path: runner
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
+        with:
+          version: "0.12.13"
+          enable-cache: true
+          cache-dependency-glob: primitive-exec/uv.lock
+      - run: uv sync --locked
+      - run: uv run ruff format --check .
+      - run: uv run ruff check .
+      - run: uv run mypy
+      - run: uv run --with ruamel-yaml==0.19.1 python ../runner/scripts/check_declaration.py "$PRIMITIVE_SCHEMA" .
+      - run: uv run pytest -m "not image"
+
+  # The image on each chip a grading machine has, natively: an x86_64
+  # runner and an arm64 one, since the toolchains, the box limits and the
+  # programs they make differ between them.
+  image:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        working-directory: primitive-exec
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: primitive-exec
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: uniconhq/runner
+          ref: ${{ env.RUNNER_REF }}
+          path: runner
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
+        with:
+          version: "0.12.13"
+          enable-cache: true
+          cache-dependency-glob: primitive-exec/uv.lock
+      - run: uv sync --locked
+      # A plain docker build, which the daemon then holds for the tests' own
+      # builds on it, where a buildx builder of its own would not.
+      - run: docker build -q -t primitive-exec:ci .
+      # Runs the image as a step job starts it (tests/conftest.py).
+      - run: uv run pytest -m image
+        env:
+          PRIMITIVE_IMAGE: primitive-exec:ci
 
   workflows:
     runs-on: ubuntu-latest

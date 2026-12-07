@@ -122,13 +122,15 @@ def rust_holds_main(code: str) -> bool:
     return RUST_MAIN.search(code) is not None
 
 
-def rust_command(sources: Sources, binary: str, folder: Path) -> list[str]:
+def rust_command(sources: Sources, binary: str, folder: Path, lock: Lock) -> list[str]:
     """rustc's command line, writing one executable to `binary` from the
-    entry, the crate's root, which names its other files as modules."""
+    entry, the crate's root, which names its other files as modules, in
+    the edition `lock` names."""
+    assert lock.edition is not None  # read_lock gives Rust's lock its edition
     return [
         tool(folder, "rustc"),
         "--edition",
-        "2024",
+        lock.edition,
         "-O",
         "-o",
         binary,

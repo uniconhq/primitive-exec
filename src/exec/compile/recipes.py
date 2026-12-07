@@ -19,11 +19,8 @@ from exec.compile.shared import (
     copy_plain,
     write_folder,
 )
-from exec.shared import PrimitiveError, no_room
+from exec.shared import PrimitiveError, form, no_room, source_builds
 
-COMPILE_MEMORY_KB = 1024 * 1024
-"""A compile box's memory, as compile's own container had, but where a
-recipe needs more."""
 PROCESSES = 128
 """A box user's processes and threads, compile or run (decision 11 of the
 design: twice the most measured, and at least 128), which isolate counts
@@ -62,14 +59,15 @@ in the box's `/tmp`, or dotnet looks for the network."""
 @dataclass(frozen=True)
 class Compile:
     """A compile as a recipe sees it: the sources as prepared, exec's copy
-    of them, the compile box's `OUT` as exec reaches it, and the locked
-    toolchain, its folder assembled."""
+    of them, the compile box's `OUT` as exec reaches it, the locked
+    toolchain, its folder assembled, and the box's memory limit."""
 
     sources: Sources
     copy: Path
     out: Path
     folder: Path
     lock: Lock
+    memory_mb: int
 
 
 @dataclass(frozen=True)
@@ -104,8 +102,8 @@ class Recipe:
     folder's one source) and how the log names those, and for a one-file
     folder the name it is compiled under (`named`), else a plain name of
     its first extension; the compile command (none where nothing runs),
-    the folders made for it under `OUT`, its environment, memory and
-    processes, and how the program is made
+    the folders made for it under `OUT`, its environment
+    and processes, and how the program is made
     from what it wrote; links placed beside the program, in exec's copy
     for the compile and in each run's box; the program's format, the run
     command, without the entry's arguments, its environment, the memory a
@@ -127,7 +125,6 @@ class Recipe:
     prepared: Callable[[Sources, Path], Sources] | None = None
     made: tuple[str, ...] = ()
     compile_env: Mapping[str, str] = field(default_factory=dict)
-    compile_memory_kb: int = COMPILE_MEMORY_KB
     links: Mapping[str, str] = field(default_factory=dict)
     run_env: Mapping[str, str] = field(default_factory=dict)
     headroom_kb: int = 0
@@ -339,7 +336,7 @@ RECIPES: dict[str, Recipe] = {
     "java": Recipe(
         "Java",
         (".java",),
-        lambda c: java.command(c.sources, f"{OUT}/classes", c.lock),
+        lambda c: java.command(c.sources, f"{OUT}/classes", c.lock, c.memory_mb),
         lambda c, target: java.packed(c.out, c.sources, target),
         JAR,
         jvm_run,
@@ -356,7 +353,9 @@ RECIPES: dict[str, Recipe] = {
     "kotlin": Recipe(
         "Kotlin",
         (".kt",),
-        lambda c: java.kotlin_command(c.sources, f"{OUT}/main.jar", c.lock),
+        lambda c: java.kotlin_command(
+            c.sources, f"{OUT}/main.jar", c.lock, c.memory_mb
+        ),
         held_jar,
         JAR,
         lambda launch: jvm_run(launch, KOTLIN_LIBRARY),
@@ -364,7 +363,6 @@ RECIPES: dict[str, Recipe] = {
         mains=("declares fun main", "declare fun main"),
         main_class=java.kotlin_class,
         compile_env={**JAVA, "CONDA_PREFIX": "/env"},
-        compile_memory_kb=3 * COMPILE_MEMORY_KB // 2,
         run_env=JAVA,
         headroom_kb=JVM_HEADROOM_KB,
         out_of_memory=java.OUT_OF_MEMORY,
@@ -430,7 +428,7 @@ RECIPES: dict[str, Recipe] = {
     "rust": Recipe(
         "Rust",
         (".rs",),
-        lambda c: native.rust_command(c.sources, f"{OUT}/program", c.folder),
+        lambda c: native.rust_command(c.sources, f"{OUT}/program", c.folder, c.lock),
         taken,
         NATIVE,
         native_run,
@@ -464,6 +462,34 @@ LANGUAGES = tuple(RECIPES)
 def recipe(language: str) -> Recipe:
     """The recipe of `language`, one of `LANGUAGES`."""
     return RECIPES[language]
+
+
+def build_memory_kb(language: str) -> int:
+    """The memory a language's build needs beside exec's own room, its
+    compile box's limit, as `primitive.yaml` gives it: the most of its
+    compile and of its environment's install into an empty cache, each
+    twice what it was measured to take, rounded up to 64 MB and at least
+    128 MB."""
+    [rule] = [
+        each
+        for each in form("build")["limits_from"]["memory_mb"]
+        if each.get("input") == "language"
+    ]
+    return int(rule["values"][language]) * 1024
+
+
+def sdist_memory_kb(lock: Lock) -> int:
+    """The memory of the box that builds the lock's sources, as
+    `primitive.yaml` gives it: `c_memory_mb` with a C compiler, else
+    `memory_mb`."""
+    builds = source_builds()
+    return builds["c_memory_mb" if lock.compiler is not None else "memory_mb"] * 1024
+
+
+def build_room_kb(language: str, lock: Lock) -> int:
+    """The most a source's build takes: its compile, or the build of its
+    lock's packages from their sources."""
+    return max(build_memory_kb(language), sdist_memory_kb(lock) if lock.sdists else 0)
 
 
 def start_of(language: str, program: Path) -> str | None:
