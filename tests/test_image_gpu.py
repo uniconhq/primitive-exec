@@ -50,13 +50,14 @@ call("cuDevicePrimaryCtxRetain", ctypes.byref(context), device)
 call("cuCtxSetCurrent", context)
 free, total = ctypes.c_size_t(), ctypes.c_size_t()
 call("cuMemGetInfo_v2", ctypes.byref(free), ctypes.byref(total))
-pieces, piece = [], free.value
-while piece >= 2 * 2**20:
+page = 2 * 2**20
+pieces, pages = [], free.value // page
+while pages:
     pointer = ctypes.c_uint64()
-    if cuda.cuMemAlloc_v2(ctypes.byref(pointer), piece) != 0:
-        piece //= 2
+    if cuda.cuMemAlloc_v2(ctypes.byref(pointer), pages * page) != 0:
+        pages //= 2
         continue
-    pieces.append((pointer.value, piece))
+    pieces.append((pointer.value, pages * page))
 found = 0
 step = 64 * 2**20
 buffer = ctypes.create_string_buffer(step)

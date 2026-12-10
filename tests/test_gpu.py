@@ -9,11 +9,12 @@ import ctypes
 import json
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from exec import box, gpu, inputs, shared
+from exec import box, gpu, inputs, programs, shared
 from exec.compile.environment import LockedSet
 from exec.compile.recipes import recipe
 
@@ -101,8 +102,9 @@ def test_a_wipe_zeroes_all_the_free_memory_of_every_gpu_it_can_take() -> None:
     cuda = FakeCuda([1024 * MB, 1024 * MB], free)
     gpu.wipe(driver_of(cuda))
     assert {value for _, value, _ in cuda.set} == {0}
+    assert all(size % gpu.PAGE == 0 for _, _, size in cuda.set)
     zeroed = sum(size for _, _, size in cuda.set)
-    assert 2 * (free - gpu.SMALLEST) <= zeroed < 2 * free
+    assert 2 * (free - 2 * gpu.PAGE) <= zeroed < 2 * free
     assert cuda.synchronized == 2
 
 
@@ -114,7 +116,7 @@ def test_a_failing_call_is_named_with_its_error() -> None:
 
 
 def test_the_wipe_moves_into_its_cgroup_before_the_driver_loads(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     seen: list[str] = []
 
@@ -125,6 +127,11 @@ def test_the_wipe_moves_into_its_cgroup_before_the_driver_loads(
     monkeypatch.setattr(gpu, "Driver", loaded)
     assert gpu.main(["wipe", str(tmp_path)]) == 0
     assert seen == ["0"]
+
+
+def test_measure_prints_json(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     monkeypatch.setattr(gpu, "Driver", lambda: driver_of(FakeCuda([1024 * MB], 0)))
     assert gpu.main(["measure"]) == 0
     assert json.loads(capsys.readouterr().out) == {
@@ -134,9 +141,13 @@ def test_the_wipe_moves_into_its_cgroup_before_the_driver_loads(
     }
 
 
-def test_no_driver_is_an_error_not_a_crash(capsys: pytest.CaptureFixture[str]) -> None:
+def test_no_driver_is_an_error_not_a_crash(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(gpu, "LIBCUDA", "libcuda-absent.so.1")
     assert gpu.main(["measure"]) == 1
-    assert "libcuda.so.1" in capsys.readouterr().err
+    assert "libcuda-absent.so.1" in capsys.readouterr().err
+    assert gpu.main(["measure", "more"]) == 2
 
 
 def program(**more: Any) -> dict[str, Any]:
@@ -224,3 +235,59 @@ def test_a_wipe_that_fails_is_an_error_of_the_step(
     ):
         box.wipe_gpus()
     assert ran[0][2:] == [str(box.GPU_SCRIPT), "wipe", str(tmp_path / "wipe")]
+
+
+class StopError(Exception):
+    pass
+
+
+def before_the_first_box(monkeypatch: pytest.MonkeyPatch, run: Any) -> list[str]:
+    """What runs, of the wipe and the boxes, until the first box is made."""
+    seen: list[str] = []
+    monkeypatch.setattr(programs, "wipe_gpus", lambda: seen.append("wipe"))
+
+    def fresh(number: int, size_kb: int) -> None:
+        seen.append("box")
+        raise StopError
+
+    monkeypatch.setattr(programs, "fresh_box", fresh)
+    monkeypatch.setattr(programs, "stage_data", lambda *_: None)
+    monkeypatch.setattr(programs, "read_ahead", lambda *_: None)
+    with pytest.raises(StopError):
+        run()
+    return seen
+
+
+@pytest.mark.parametrize(("gpus", "seen"), [(0, ["box"]), (1, ["wipe", "box"])])
+def test_one_program_that_uses_a_gpu_is_wiped_for_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gpus: int, seen: list[str]
+) -> None:
+    item = inputs.read_item("main-1", 1, program(gpus=gpus))
+    compiled = {
+        item.programs[0].source: SimpleNamespace(box_kb=lambda: 0, language="python")
+    }
+
+    def run() -> None:
+        programs.run_item(tmp_path, item, compiled, tmp_path, tmp_path / "data")  # type: ignore[arg-type]
+
+    assert before_the_first_box(monkeypatch, run) == seen
+
+
+@pytest.mark.parametrize(
+    ("gpus", "seen"), [((0, 0), ["box"]), ((0, 1), ["wipe", "box"])]
+)
+def test_programs_side_by_side_are_wiped_for_once_before_their_boxes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    gpus: tuple[int, int],
+    seen: list[str],
+) -> None:
+    given = {"programs": {"a": program(gpus=gpus[0]), "b": program(gpus=gpus[1])}}
+    item = inputs.read_item("main-1", 1, given)
+    own = SimpleNamespace(box_kb=lambda: 0, language="python")
+    compiled = {each.source: own for each in item.programs}
+
+    def run() -> None:
+        programs.run_programs(tmp_path, item, compiled, tmp_path, tmp_path, range(1))  # type: ignore[arg-type]
+
+    assert before_the_first_box(monkeypatch, run) == seen

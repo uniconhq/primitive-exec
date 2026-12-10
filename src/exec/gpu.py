@@ -23,9 +23,9 @@ from pathlib import Path
 LIBCUDA = "libcuda.so.1"
 OUT_OF_MEMORY = 2
 """`CUDA_ERROR_OUT_OF_MEMORY`."""
-SMALLEST = 2 * 2**20
-"""The least piece a wipe asks for: below it, what is left is the
-allocator's own rounding."""
+PAGE = 2 * 2**20
+"""The driver's page: a wipe asks for whole pages, so it zeroes all it is
+given."""
 
 
 class CudaError(Exception):
@@ -83,39 +83,43 @@ def measure(driver: Driver) -> dict[str, int]:
 
 
 def wipe(driver: Driver) -> None:
-    """Every GPU's free memory taken in pieces, each piece halved when the
-    GPU has no room for it, and set to zeros. Nothing is freed: the pieces
-    go back when the process ends."""
+    """Every GPU's free memory taken in pieces of whole pages, each piece
+    halved when the GPU has no room for it, down to one page, and set to
+    zeros. Nothing is freed: the pieces go back when the process ends. The
+    memory the wipe's own context takes is not reached: that rests on the
+    Linux driver zeroing freed memory, as its code does on Turing and newer
+    GPUs, though NVIDIA does not promise it."""
     for device in driver.devices():
         context = ctypes.c_void_p()
         driver.call("cuDevicePrimaryCtxRetain", ctypes.byref(context), device)
         driver.call("cuCtxSetCurrent", context)
         free, total = ctypes.c_size_t(), ctypes.c_size_t()
         driver.call("cuMemGetInfo_v2", ctypes.byref(free), ctypes.byref(total))
-        piece = free.value
-        while piece >= SMALLEST:
+        pages = free.value // PAGE
+        while pages:
             pointer = ctypes.c_uint64()
-            code = driver.cuda.cuMemAlloc_v2(ctypes.byref(pointer), piece)
+            code = driver.cuda.cuMemAlloc_v2(ctypes.byref(pointer), pages * PAGE)
             if code == OUT_OF_MEMORY:
-                piece //= 2
+                pages //= 2
                 continue
             if code != 0:
                 raise CudaError(f"cuMemAlloc_v2 failed with CUDA error {code}")
-            driver.call("cuMemsetD8_v2", pointer.value, 0, piece)
+            driver.call("cuMemsetD8_v2", pointer.value, 0, pages * PAGE)
         # A memset runs on the GPU after the call returns.
         driver.call("cuCtxSynchronize")
 
 
 def main(argv: list[str]) -> int:
     try:
-        if argv[:1] == ["measure"]:
-            print(json.dumps(measure(Driver())))
-        elif argv[:1] == ["wipe"] and len(argv) == 2:
-            (Path(argv[1]) / "cgroup.procs").write_text("0")
-            wipe(Driver())
-        else:
-            print("usage: gpu.py measure | gpu.py wipe <cgroup>", file=sys.stderr)
-            return 2
+        match argv:
+            case ["measure"]:
+                print(json.dumps(measure(Driver())))
+            case ["wipe", cgroup]:
+                (Path(cgroup) / "cgroup.procs").write_text("0")
+                wipe(Driver())
+            case _:
+                print("usage: gpu.py measure | gpu.py wipe <cgroup>", file=sys.stderr)
+                return 2
     except (OSError, CudaError) as error:
         print(error, file=sys.stderr)
         return 1

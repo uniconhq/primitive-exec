@@ -66,11 +66,11 @@ forms:
       gpus:
         type: number
         optional: true
-        description: The GPUs the program uses, whole, on a machine that has at least as many; none when left out.
+        description: The GPUs the program's machine must have at least, when it uses any; its box gets them all.
       gpu_memory:
         type: number
         optional: true
-        description: Megabytes of memory each GPU of the program's machine has at least, when it uses one.
+        description: Megabytes of memory each GPU of the program's machine must have at least, when it uses one.
     outputs:
       output:
         type: folder
@@ -172,11 +172,11 @@ forms:
           gpus:
             type: number
             optional: true
-            description: The GPUs the program uses, whole, on a machine that has at least as many; none when left out.
+            description: The GPUs the program's machine must have at least, when it uses any; its box gets them all.
           gpu_memory:
             type: number
             optional: true
-            description: Megabytes of memory each GPU of the program's machine has at least, when it uses one.
+            description: Megabytes of GPU memory the program uses; the step asks each GPU of its machine for the sum over its programs.
           stops_others:
             type: boolean
             optional: true

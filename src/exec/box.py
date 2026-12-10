@@ -333,9 +333,9 @@ def box_command(
 
 
 def isolate_said(code: int, said: str | bytes) -> str:
-    """What isolate said when it failed, `said` its message or its standard
-    error, or failing that how it ended: exit `code`, or a signal when
-    negative."""
+    """What isolate, or the wipe, said when it failed, `said` its message
+    or its standard error, or failing that how it ended: exit `code`, or a
+    signal when negative."""
     if isinstance(said, bytes):
         said = said[:BOX_ERROR_LIMIT].decode("utf-8", "replace")
     said = said.strip()
@@ -567,7 +567,8 @@ def set_up_cgroup(memory_kb: int) -> None:
     cgroup with processes in it cannot hand controllers to its children,
     hence `main`; a process that will not move, gone already, is passed
     over. `step` is capped, with no swap, at `memory_kb`, what the forge's
-    planner gave the step (`step_memory_kb`)."""
+    planner gave the step (`step_memory_kb`). Beside `step`, `wipe` is where
+    the GPUs' wipe runs (`wipe_gpus`)."""
     MAIN_CGROUP.mkdir(parents=True, exist_ok=True)
     for pid in (CGROUP / "cgroup.procs").read_text().split():
         with contextlib.suppress(OSError):
@@ -579,6 +580,7 @@ def set_up_cgroup(memory_kb: int) -> None:
         (STEP_CGROUP / "memory.swap.max").write_text("0")
     BOX_CGROUPS.mkdir(exist_ok=True)
     (BOX_CGROUPS / "cgroup.subtree_control").write_text(CONTROLLERS)
+    WIPE_CGROUP.mkdir(exist_ok=True)
 
 
 def set_up_devices() -> None:
@@ -616,7 +618,6 @@ def wipe_gpus() -> None:
     program that uses a GPU, once the boxes before it are cleaned up, so
     no process of theirs holds GPU memory. A wipe that fails is an error of
     the step."""
-    WIPE_CGROUP.mkdir(exist_ok=True)
     done = subprocess.run(
         [sys.executable, "-I", str(GPU_SCRIPT), "wipe", str(WIPE_CGROUP)],
         stdin=subprocess.DEVNULL,
