@@ -50,8 +50,7 @@ whose limits only the machine sets."""
 MAIN_CGROUP = STEP_CGROUP / "main"
 BOX_CGROUPS = STEP_CGROUP / "isolate"
 CONTAINER_MEMORY = CGROUP / "memory.max"
-"""The container's memory limit in bytes, or `max` for none: the machine's
-slot, which the step's own memory is never more than outside the tests."""
+"""The container's memory limit in bytes, or `max` for none."""
 STEP_MEMORY_VARIABLE = "UNICON_STEP_MEMORY_MB"
 CONTROLLERS = "+cpu +memory"
 BOX_DEV = Path("/run/boxdev")
@@ -406,9 +405,8 @@ def step_memory_kb() -> int:
     whoever starts the step sets, from the step's job: what the forge's
     planner gave the step, its largest item's boxes' memory limits, the
     programs copied in beside them, and the room `primitive.yaml` adds for
-    what the step does outside its boxes. The step is capped at it, so
-    steps side by side in one slot of a machine stay within what each was
-    planned; exec does not work it out again."""
+    what the step does outside its boxes. The step is capped at it; exec
+    does not work it out again."""
     text = os.environ.get(STEP_MEMORY_VARIABLE)
     if text is None:
         raise PrimitiveError(
@@ -555,8 +553,7 @@ def set_up_cgroup(memory_kb: int) -> None:
     cgroup with processes in it cannot hand controllers to its children,
     hence `main`; a process that will not move, gone already, is passed
     over. `step` is capped, with no swap, at `memory_kb`, what the forge's
-    planner gave the step (`step_memory_kb`), so steps side by side in one
-    machine's slot stay within what the planner gave each."""
+    planner gave the step (`step_memory_kb`)."""
     MAIN_CGROUP.mkdir(parents=True, exist_ok=True)
     for pid in (CGROUP / "cgroup.procs").read_text().split():
         with contextlib.suppress(OSError):

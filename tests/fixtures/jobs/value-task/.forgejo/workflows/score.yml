@@ -7,8 +7,10 @@
         required: true
 jobs:
   fetch:
-    runs-on: unicon-base
+    runs-on: ${{ fromJSON(inputs.run).runs_on }}
     timeout-minutes: 5
+    container:
+      image: ${{ fromJSON(inputs.run).exec_image }}
     steps:
     - run: "case \"$RESULTS\" in \"$ORIGIN\"/*) ;; *) echo \"fetch: the results link is not the store's\" >&2; exit 1 ;; esac\nmkdir -p step/out\ncurl --fail --silent --show-error --max-redirs 0 --proto \"=${ORIGIN%%:*}\" --max-filesize 16384 --output step/out/runs.json \"$RESULTS\""
       env:
@@ -22,19 +24,23 @@ jobs:
     name: exec-mean
     needs:
     - fetch
-    runs-on: unicon-exec-${{ fromJSON(inputs.run).exec_slot }}
+    runs-on: ${{ fromJSON(inputs.run).runs_on }}
     timeout-minutes: ${{ fromJSON(inputs.run).minutes['exec-mean'] }}
     container:
+      image: ${{ fromJSON(inputs.run).exec_image }}
       volumes:
       - unicon-cache:/cache
     steps:
     - uses: actions/checkout@main
       with:
         path: step/in/task
-        lfs: true
+        lfs: false
         persist-credentials: false
         sparse-checkout-cone-mode: false
         sparse-checkout: "/programs/mean/\n/programs/mean/program.yaml\n/lock.json"
+    - run: "cd step/in/task\ngit config credential.helper   '!f() { test \"$LFS_TOKEN\" && echo username=x-access-token && echo \"password=$LFS_TOKEN\"; }; f'\ngit ls-files -z | while IFS= read -r -d '' file; do\n  if [ -f \"$file\" ] && git lfs pointer --check --file \"$file\"; then\n    git lfs smudge -- \"$file\" < \"$file\" > \"$file.lfs\" || exit 1\n    mv \"$file.lfs\" \"$file\"\n  fi\ndone"
+      env:
+        LFS_TOKEN: ${{ github.token }}
     - uses: forgejo/download-artifact@main
       continue-on-error: true
       with:

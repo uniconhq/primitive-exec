@@ -6,19 +6,23 @@
 jobs:
   build-compare:
     name: build-compare
-    runs-on: unicon-exec-${{ fromJSON(inputs.run).exec_slot }}
+    runs-on: ${{ fromJSON(inputs.run).runs_on }}
     timeout-minutes: ${{ fromJSON(inputs.run).minutes['build-compare'] }}
     container:
+      image: ${{ fromJSON(inputs.run).exec_image }}
       volumes:
       - unicon-cache:/cache
     steps:
     - uses: actions/checkout@main
       with:
         path: step/in/task
-        lfs: true
+        lfs: false
         persist-credentials: false
         sparse-checkout-cone-mode: false
         sparse-checkout: /lock.json
+    - run: "cd step/in/task\ngit config credential.helper   '!f() { test \"$LFS_TOKEN\" && echo username=x-access-token && echo \"password=$LFS_TOKEN\"; }; f'\ngit ls-files -z | while IFS= read -r -d '' file; do\n  if [ -f \"$file\" ] && git lfs pointer --check --file \"$file\"; then\n    git lfs smudge -- \"$file\" < \"$file\" > \"$file.lfs\" || exit 1\n    mv \"$file.lfs\" \"$file\"\n  fi\ndone"
+      env:
+        LFS_TOKEN: ${{ github.token }}
     - uses: actions/checkout@main
       with:
         repository: unicon/classic.workflow
@@ -28,7 +32,7 @@ jobs:
         persist-credentials: false
         sparse-checkout-cone-mode: false
         sparse-checkout: /diff/
-    - run: "cd step/in/pins/0\ngit ls-files -z | while IFS= read -r -d '' file; do\n  if [ -f \"$file\" ] && git lfs pointer --check --file \"$file\"; then\n    git lfs smudge -- \"$file\" < \"$file\" > \"$file.lfs\" || exit 1\n    mv \"$file.lfs\" \"$file\"\n  fi\ndone"
+    - run: "cd step/in/pins/0\ngit config credential.helper   '!f() { test \"$LFS_TOKEN\" && echo username=x-access-token && echo \"password=$LFS_TOKEN\"; }; f'\ngit ls-files -z | while IFS= read -r -d '' file; do\n  if [ -f \"$file\" ] && git lfs pointer --check --file \"$file\"; then\n    git lfs smudge -- \"$file\" < \"$file\" > \"$file.lfs\" || exit 1\n    mv \"$file.lfs\" \"$file\"\n  fi\ndone"
     - name: unicon/exec
       run: /usr/local/bin/exec step
       continue-on-error: true

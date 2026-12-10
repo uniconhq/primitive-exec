@@ -34,19 +34,23 @@ jobs:
     name: ${{ inputs.prefix }}count
     needs:
     - box
-    runs-on: unicon-exec-${{ fromJSON(inputs.run).exec_slot }}
+    runs-on: ${{ fromJSON(inputs.run).runs_on }}
     timeout-minutes: ${{ fromJSON(inputs.run).minutes[format('{0}count', inputs.prefix)] }}
     container:
+      image: ${{ fromJSON(inputs.run).exec_image }}
       volumes:
       - unicon-cache:/cache
     steps:
     - uses: actions/checkout@main
       with:
         path: step/in/task
-        lfs: true
+        lfs: false
         persist-credentials: false
         sparse-checkout-cone-mode: false
         sparse-checkout: "${{ join(fromJSON(needs.box.outputs.result).task, fromJSON('\"\\n\"')) }}\n/lock.json"
+    - run: "cd step/in/task\ngit config credential.helper   '!f() { test \"$LFS_TOKEN\" && echo username=x-access-token && echo \"password=$LFS_TOKEN\"; }; f'\ngit ls-files -z | while IFS= read -r -d '' file; do\n  if [ -f \"$file\" ] && git lfs pointer --check --file \"$file\"; then\n    git lfs smudge -- \"$file\" < \"$file\" > \"$file.lfs\" || exit 1\n    mv \"$file.lfs\" \"$file\"\n  fi\ndone"
+      env:
+        LFS_TOKEN: ${{ github.token }}
     - uses: actions/checkout@main
       if: fromJSON(needs.box.outputs.result).entrant
       with:
@@ -54,10 +58,14 @@ jobs:
         ref: ${{ fromJSON(inputs.run).submission_commit }}
         token: ${{ fromJSON(inputs.run).submission_token }}
         path: step/in/submission
-        lfs: true
+        lfs: false
         persist-credentials: false
         sparse-checkout-cone-mode: false
         sparse-checkout: "/submission.json\n${{ fromJSON(needs.box.outputs.result).entrant && format('/files/{0}/', fromJSON(needs.box.outputs.result).entrant) || '' }}"
+    - if: fromJSON(needs.box.outputs.result).entrant
+      run: "cd step/in/submission\ngit config credential.helper   '!f() { test \"$LFS_TOKEN\" && echo username=x-access-token && echo \"password=$LFS_TOKEN\"; }; f'\ngit ls-files -z | while IFS= read -r -d '' file; do\n  if [ -f \"$file\" ] && git lfs pointer --check --file \"$file\"; then\n    git lfs smudge -- \"$file\" < \"$file\" > \"$file.lfs\" || exit 1\n    mv \"$file.lfs\" \"$file\"\n  fi\ndone"
+      env:
+        LFS_TOKEN: ${{ fromJSON(inputs.run).submission_token }}
     - uses: actions/checkout@main
       with:
         repository: acme/outer.workflow
@@ -67,7 +75,7 @@ jobs:
         persist-credentials: false
         sparse-checkout-cone-mode: false
         sparse-checkout: /count/
-    - run: "cd step/in/workflow\ngit ls-files -z | while IFS= read -r -d '' file; do\n  if [ -f \"$file\" ] && git lfs pointer --check --file \"$file\"; then\n    git lfs smudge -- \"$file\" < \"$file\" > \"$file.lfs\" || exit 1\n    mv \"$file.lfs\" \"$file\"\n  fi\ndone"
+    - run: "cd step/in/workflow\ngit config credential.helper   '!f() { test \"$LFS_TOKEN\" && echo username=x-access-token && echo \"password=$LFS_TOKEN\"; }; f'\ngit ls-files -z | while IFS= read -r -d '' file; do\n  if [ -f \"$file\" ] && git lfs pointer --check --file \"$file\"; then\n    git lfs smudge -- \"$file\" < \"$file\" > \"$file.lfs\" || exit 1\n    mv \"$file.lfs\" \"$file\"\n  fi\ndone"
     - uses: forgejo/download-artifact@main
       if: fromJSON(needs.box.outputs.result).step
       continue-on-error: true

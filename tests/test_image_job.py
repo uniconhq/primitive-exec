@@ -52,7 +52,11 @@ def test_a_workflows_large_files_are_smudged_as_the_job_does(image: str) -> None
     """The job's loop puts back each large file a checkout left as its
     pointer, here from the object git-lfs keeps beside the repo."""
     steps = jobs("box-workflow", "main.yml")["count"]["steps"]
-    pull = next(each["run"] for each in steps if "lfs smudge" in each.get("run", ""))
+    pull = next(
+        each["run"]
+        for each in steps
+        if each.get("run", "").startswith("cd step/in/workflow\n")
+    )
     found = run(
         image,
         "mkdir -p step/in/workflow && cd step/in/workflow && git init -q "
