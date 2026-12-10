@@ -8,7 +8,7 @@ forms:
   one:
     description: Compiles a program once, runs it under limits and records its outbox, time and memory.
     outputs_from: manifest
-    limits: {time_ms: 7000, memory_mb: 64, pids: 160, output_mb: 64, gpus: 0, once_time_ms: 40000}
+    limits: {time_ms: 7000, memory_mb: 64, pids: 160, output_mb: 64, gpus: 0, gpu_memory_mb: 0, once_time_ms: 40000}
     limits_from:
       time_ms:
         - {input: cpu_time_limit, scale: 2000, add: 3000}
@@ -18,6 +18,10 @@ forms:
         - input: language
           add: 64
           values: {c: 192, cpp: 704, java: 256, kotlin: 1600, python: 128, ipynb: 128, javascript: 128, typescript: 704, csharp: 128, rust: 256, r: 512, ruby: 128}
+      gpus:
+        - {input: gpus}
+      gpu_memory_mb:
+        - {input: gpu_memory}
     inputs:
       environment:
         type: file
@@ -59,6 +63,14 @@ forms:
       memory_limit:
         type: number
         description: Megabytes of memory the program may use.
+      gpus:
+        type: number
+        optional: true
+        description: The GPUs the program uses, whole, on a machine that has at least as many; none when left out.
+      gpu_memory:
+        type: number
+        optional: true
+        description: Megabytes of memory each GPU of the program's machine has at least, when it uses one.
     outputs:
       output:
         type: folder
@@ -98,7 +110,7 @@ forms:
   programs:
     description: Compiles programs once, runs them side by side, linked by pipes, each under its own limits, and records how each one ended.
     outputs_from: programs
-    limits: {time_ms: 14000, memory_mb: 64, pids: 1056, output_mb: 512, gpus: 0, once_time_ms: 40000}
+    limits: {time_ms: 14000, memory_mb: 64, pids: 1056, output_mb: 512, gpus: 0, gpu_memory_mb: 0, once_time_ms: 40000}
     limits_from:
       time_ms:
         - {max: programs.cpu_time_limit, scale: 4000, add: 6000}
@@ -108,6 +120,10 @@ forms:
         - max: programs.language
           add: 64
           values: {c: 192, cpp: 704, java: 256, kotlin: 1600, python: 128, ipynb: 128, javascript: 128, typescript: 704, csharp: 128, rust: 256, r: 512, ruby: 128}
+      gpus:
+        - {max: programs.gpus}
+      gpu_memory_mb:
+        - {sum: programs.gpu_memory}
     inputs:
       programs:
         type: programs
@@ -153,6 +169,14 @@ forms:
           memory_limit:
             type: number
             description: Megabytes of memory the program may use.
+          gpus:
+            type: number
+            optional: true
+            description: The GPUs the program uses, whole, on a machine that has at least as many; none when left out.
+          gpu_memory:
+            type: number
+            optional: true
+            description: Megabytes of memory each GPU of the program's machine has at least, when it uses one.
           stops_others:
             type: boolean
             optional: true
@@ -215,7 +239,7 @@ forms:
         outcomes: {finished: green, compile_error: purple}
   build:
     description: Compiles a program and runs nothing, or with no program makes its language's packages ready, so saving a task can check that its programs compile and its packages build.
-    limits: {time_ms: 1000, memory_mb: 64, pids: 160, output_mb: 64, gpus: 0, once_time_ms: 40000}
+    limits: {time_ms: 1000, memory_mb: 64, pids: 160, output_mb: 64, gpus: 0, gpu_memory_mb: 0, once_time_ms: 40000}
     limits_from:
       memory_mb:
         - input: language

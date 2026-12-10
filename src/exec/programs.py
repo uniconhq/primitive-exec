@@ -35,6 +35,7 @@ from exec.box import (
     set_up_step,
     stage_data,
     step_memory_kb,
+    wipe_gpus,
 )
 from exec.compile.build import Built, build, check_room, make_ready
 from exec.compile.environment import Toolchain, read_lock
@@ -236,7 +237,8 @@ def run_item(
     `/box/out`, its outbox, copied out before the tmpfs goes
     (`copy_outbox`), and `/box/tmp` and `/box/shm`, which the run sees as
     `/tmp` and `/dev/shm` too, so the tmpfs's size and inode cap hold them.
-    Its data, linked into `data`, is bound at `/data`.
+    Its data, linked into `data`, is bound at `/data`. A program that uses a
+    GPU has the GPUs' memory wiped first (`wipe_gpus`).
 
     The time is the CPU time isolate measured; a run the wall clock
     stopped, one that slept or waited, may have used little.
@@ -247,6 +249,8 @@ def run_item(
     output.mkdir(parents=True)
     stage_data(data, entry.data)
     read_ahead(entry.data.values())
+    if entry.gpus:
+        wipe_gpus()
     with fresh_box(BOX, box_size_kb(entry, own.box_kb(), recipe(own.language))) as box:
         fill_box(item, entry, own, box)
         (box / "run").mkdir(mode=0o755)
@@ -444,13 +448,16 @@ def run_programs(
     directory, `/box/out`, its outbox, and `/box/tmp` and `/box/shm`. Its
     pipes are under `/pipes` (`make_links`). Each program's own data, linked
     into `data/<name>`, is bound at `/data`. Every box is made and filled
-    before the first program starts. Each program may give back
+    before the first program starts, after one wipe of the GPUs' memory
+    when any program uses a GPU (`wipe_gpus`). Each program may give back
     `OUTPUT_LIMIT` and `OUTBOX_FILES`, as one alone may.
     """
     out = root / "out" / str(item.number)
     out.mkdir(parents=True, exist_ok=True)
     pipes = scratch / "pipes" / str(item.number)
     read_ahead(path for entry in item.programs for path in entry.data.values())
+    if any(entry.gpus for entry in item.programs):
+        wipe_gpus()
     with contextlib.ExitStack() as stack:
         running: list[Running] = []
         programs: list[Compiled] = []

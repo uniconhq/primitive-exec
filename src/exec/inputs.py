@@ -81,7 +81,8 @@ class Entry:
     limits, and `data`, the named files and folders it reads under `/data`.
     `manifest` is the values the program declares, when it was given one,
     and `stops_others` says its ending stops the run's other programs, the
-    several-programs form's alone.
+    several-programs form's alone. `gpus` is the GPUs it uses, whose box
+    then gets the machine's GPUs.
     """
 
     name: str
@@ -92,6 +93,7 @@ class Entry:
     data: dict[str, Path] = field(default_factory=dict)
     manifest: dict[str, Declared] | None = None
     stops_others: bool = False
+    gpus: int = 0
 
     @property
     def cpu_limit(self) -> float | None:
@@ -212,6 +214,7 @@ def read_program(name: str, inputs: dict[str, Any], what: str, several: bool) ->
         data=named_files(inputs, "data", what),
         manifest=manifest,
         stops_others=several and flag(inputs, "stops_others", what),
+        gpus=count(inputs, "gpus", what),
     )
     # isolate reads a memory limit of 0 as none, and takes it in whole
     # kilobytes.
@@ -380,6 +383,20 @@ def positive_number(inputs: dict[str, Any], name: str, what: str) -> float:
             f"the input named {name} of {what} is not a positive number"
         )
     return float(value)
+
+
+def count(inputs: dict[str, Any], name: str, what: str) -> int:
+    """Read a whole number input of `what`, a program, 0 or more. Absent,
+    it is 0."""
+    value = inputs.get(name, 0)
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int | float)
+        or not 0 <= value < math.inf
+        or value != int(value)
+    ):
+        raise PrimitiveError(f"the input named {name} of {what} is not a whole number")
+    return int(value)
 
 
 def flag(inputs: dict[str, Any], name: str, what: str) -> bool:

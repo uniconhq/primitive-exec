@@ -924,7 +924,7 @@ def test_the_declaration_names_every_fact() -> None:
     assert list(ended["outcomes"]) == ["finished", *EXEC_OUTCOMES]
     assert set(programs.FACTS) <= inputs.own_names(several=True)
     assert set(report.ENDED) == set(EXEC_OUTCOMES)
-    assert len(port["inputs"]) == 10
+    assert len(port["inputs"]) == 12
 
 
 LOCKED = LockedSet(Path("in/task/lock.json"), "task", "file:///store")

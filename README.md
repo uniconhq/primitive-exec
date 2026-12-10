@@ -13,6 +13,14 @@ empty. It runs under a CPU limit, `cpu_time_limit` (2 s when no time
 limit is given), and a wall-clock limit, `wall_time_limit` (else twice the
 CPU limit plus 1 s).
 
+A program that asks for `gpus` gets the machine's NVIDIA GPUs in its box:
+`/dev/nvidiactl`, `/dev/nvidia-uvm` and each `/dev/nvidia<N>`, with the
+driver's libraries the machine's runner mounts. Before its box, exec fills
+the GPUs' free memory with zeros (`src/exec/gpu.py`), so it reads nothing
+an earlier program left there. A program that asks for none never sees a
+GPU. `gpus` and `gpu_memory` also raise the step's `gpus` and
+`gpu_memory_mb` limits, which the forge asks machines for.
+
 In the `programs` form, a link `a -> b` is a pipe: `a` writes the file
 `/pipes/to_b` and `b` reads `/pipes/from_a`. A link is never a standard
 input or output. Each program holds its ends from its start, so opening

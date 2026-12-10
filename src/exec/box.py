@@ -53,10 +53,22 @@ CONTAINER_MEMORY = CGROUP / "memory.max"
 """The container's memory limit in bytes, or `max` for none."""
 STEP_MEMORY_VARIABLE = "UNICON_STEP_MEMORY_MB"
 CONTROLLERS = "+cpu +memory"
+DEV = Path("/dev")
 BOX_DEV = Path("/run/boxdev")
 """The `/dev` every box gets in place of the container's, which in a
 privileged container holds the machine's devices, its disks among them."""
 BOX_DEVICES = ("null", "zero", "random", "urandom")
+GPU_BOX_DEV = Path("/run/boxdev-gpu")
+"""The `/dev` of a box whose program uses a GPU: `BOX_DEV`'s devices and
+the GPUs' own."""
+GPU_DEVICES = re.compile(r"nvidiactl|nvidia-uvm|nvidia[0-9]+")
+"""NVIDIA's devices CUDA needs: the control device, unified memory and each
+GPU. Not `nvidia-uvm-tools` (profiling), `nvidia-modeset` (display) or
+`nvidia-caps` (MIG)."""
+GPU_SCRIPT = Path(__file__).with_name("gpu.py")
+WIPE_CGROUP = CGROUP / "wipe"
+"""Where the wipe runs, beside the step's cgroup, so the memory its CUDA
+context takes is not the step's."""
 BOX_LINKS = {
     "fd": "/proc/self/fd",
     "stdin": "/proc/self/fd/0",
@@ -271,7 +283,8 @@ def isolate_command(
     memory_kb = entry.memory_limit_kb + own.headroom_kb
     limits = Limits(entry.cpu_limit, entry.wall_limit, memory_kb, own.processes)
     options = [*more, *own.box, "--chdir=/box/run", "--stderr=/dev/null"]
-    return box_command(number, meta, limits, env, options, run)
+    dev = GPU_BOX_DEV if entry.gpus else BOX_DEV
+    return box_command(number, meta, limits, env, options, run, dev)
 
 
 def box_command(
@@ -281,6 +294,7 @@ def box_command(
     env: dict[str, str],
     options: list[str],
     run: list[str],
+    dev: Path = BOX_DEV,
 ) -> list[str]:
     """The isolate command line that runs `run` in box `number`, already
     made and filled, writing its meta file to `meta`.
@@ -289,7 +303,7 @@ def box_command(
     (`--time`), when there is one, the wall clock (`--wall-time`), the box's
     memory in its cgroup, without swap (`--cg-mem`), the stack at the memory
     limit, and the box user's processes (`--processes`). The box gets `/tmp`
-    and `/dev/shm` from its own tmpfs, the step's `/dev` of four devices,
+    and `/dev/shm` from its own tmpfs, `dev` as its `/dev`,
     and of `/etc` only `JAVA_CONFIG`, read-only, then `options`, and `env`
     as its whole environment. The program starts through `LAUNCHER`, which runs it with
     that command line and environment once its filter is on.
@@ -307,7 +321,7 @@ def box_command(
         f"--stack={limits.memory_kb}",
         f"--processes={limits.processes}",
         f"--dir=tmp={box / 'tmp'}:rw",
-        f"--dir=dev={BOX_DEV}:dev",
+        f"--dir=dev={dev}:dev",
         f"--dir=dev/shm={box / 'shm'}:rw",
         *options,
         *(f"--env={name}={value}" for name, value in env.items()),
@@ -571,17 +585,47 @@ def set_up_devices() -> None:
     """Make `BOX_DEV`, the `/dev` every box gets: the container's null,
     zero, random and urandom bound in, the `fd` and standard stream links,
     and an empty `shm`, where each box's own `/box/shm` is bound. A box
-    then cannot even name the machine's devices."""
-    (BOX_DEV / "shm").mkdir(parents=True, exist_ok=True)
-    for name in BOX_DEVICES:
-        node = BOX_DEV / name
+    then cannot even name the machine's devices. On a machine with a GPU,
+    make `GPU_BOX_DEV` too, with the GPUs' devices beside them."""
+    make_dev(BOX_DEV, BOX_DEVICES)
+    gpus = sorted(
+        path.name for path in DEV.iterdir() if GPU_DEVICES.fullmatch(path.name)
+    )
+    if gpus:
+        make_dev(GPU_BOX_DEV, (*BOX_DEVICES, *gpus))
+
+
+def make_dev(folder: Path, devices: Iterable[str]) -> None:
+    """Make `folder` a box's `/dev`, with `devices` bound in from the
+    container's."""
+    (folder / "shm").mkdir(parents=True, exist_ok=True)
+    for name in devices:
+        node = folder / name
         if not node.exists():
             node.touch()
         if not node.is_mount():
-            mount(Path("/dev") / name, node, None, MS_BIND, None)
+            mount(DEV / name, node, None, MS_BIND, None)
     for name, target in BOX_LINKS.items():
-        if not (BOX_DEV / name).is_symlink():
-            (BOX_DEV / name).symlink_to(target)
+        if not (folder / name).is_symlink():
+            (folder / name).symlink_to(target)
+
+
+def wipe_gpus() -> None:
+    """Fill the GPUs' free memory with zeros (`gpu.py wipe`), so a program
+    reads nothing an earlier one left there. Run before each box of a
+    program that uses a GPU, once the boxes before it are cleaned up, so
+    no process of theirs holds GPU memory. A wipe that fails is an error of
+    the step."""
+    WIPE_CGROUP.mkdir(exist_ok=True)
+    done = subprocess.run(
+        [sys.executable, "-I", str(GPU_SCRIPT), "wipe", str(WIPE_CGROUP)],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        check=False,
+    )
+    if done.returncode != 0:
+        said = isolate_said(done.returncode, done.stderr)
+        raise PrimitiveError(f"the GPUs' memory could not be wiped: {said}")
 
 
 @contextlib.contextmanager

@@ -1,0 +1,226 @@
+"""A program's GPU: the input that asks for one, the box `/dev` that gives
+it, and the driver calls that measure and wipe the GPUs, against a fake
+driver. `test_image_gpu.py` runs them on a real GPU."""
+
+# The fake driver's methods keep the driver's own names.
+# ruff: noqa: N802
+
+import ctypes
+import json
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from exec import box, gpu, inputs, shared
+from exec.compile.environment import LockedSet
+from exec.compile.recipes import recipe
+
+MB = 2**20
+DRIVER = gpu.Driver
+
+
+class FakeCuda:
+    """A driver with GPUs of `memory` bytes each, of which `free` are free,
+    that hands memory out while it has room."""
+
+    def __init__(self, memory: list[int], free: int, version: int = 13020) -> None:
+        self.memory = memory
+        self.free = free
+        self.version = version
+        self.set: list[tuple[int, int, int]] = []
+        self.synchronized = 0
+        self.next = 1 << 40
+
+    def cuInit(self, flags: int) -> int:
+        return 0
+
+    def cuDriverGetVersion(self, version: Any) -> int:
+        version._obj.value = self.version
+        return 0
+
+    def cuDeviceGetCount(self, count: Any) -> int:
+        count._obj.value = len(self.memory)
+        return 0
+
+    def cuDeviceGet(self, device: Any, ordinal: int) -> int:
+        device._obj.value = ordinal
+        return 0
+
+    def cuDeviceTotalMem_v2(self, total: Any, device: ctypes.c_int) -> int:
+        total._obj.value = self.memory[device.value]
+        return 0
+
+    def cuDevicePrimaryCtxRetain(self, context: Any, device: ctypes.c_int) -> int:
+        self.left = self.free
+        return 0
+
+    def cuCtxSetCurrent(self, context: ctypes.c_void_p) -> int:
+        return 0
+
+    def cuMemGetInfo_v2(self, free: Any, total: Any) -> int:
+        free._obj.value = self.left
+        return 0
+
+    def cuMemAlloc_v2(self, pointer: Any, size: int) -> int:
+        # Asking for all that is free fails, as the driver keeps some.
+        if size >= self.left:
+            return gpu.OUT_OF_MEMORY
+        self.left -= size
+        pointer._obj.value = self.next
+        self.next += size
+        return 0
+
+    def cuMemsetD8_v2(self, pointer: int, value: int, size: int) -> int:
+        self.set.append((pointer, value, size))
+        return 0
+
+    def cuCtxSynchronize(self) -> int:
+        self.synchronized += 1
+        return 0
+
+
+def driver_of(cuda: FakeCuda) -> gpu.Driver:
+    found = object.__new__(DRIVER)
+    found.cuda = cuda  # type: ignore[assignment]
+    return found
+
+
+def test_measure_gives_the_count_the_smallest_memory_and_the_cuda_major() -> None:
+    cuda = FakeCuda([24 * 1024 * MB, 16 * 1024 * MB], 0, version=13020)
+    assert gpu.measure(driver_of(cuda)) == {
+        "gpus": 2,
+        "gpu_memory_mb": 16384,
+        "cuda": 13,
+    }
+
+
+def test_a_wipe_zeroes_all_the_free_memory_of_every_gpu_it_can_take() -> None:
+    free = 100 * MB + 12345
+    cuda = FakeCuda([1024 * MB, 1024 * MB], free)
+    gpu.wipe(driver_of(cuda))
+    assert {value for _, value, _ in cuda.set} == {0}
+    zeroed = sum(size for _, _, size in cuda.set)
+    assert 2 * (free - gpu.SMALLEST) <= zeroed < 2 * free
+    assert cuda.synchronized == 2
+
+
+def test_a_failing_call_is_named_with_its_error() -> None:
+    cuda = FakeCuda([1024 * MB], 10 * MB)
+    cuda.cuMemsetD8_v2 = lambda *_: 700  # type: ignore[method-assign]
+    with pytest.raises(gpu.CudaError, match="cuMemsetD8_v2 failed with CUDA error 700"):
+        gpu.wipe(driver_of(cuda))
+
+
+def test_the_wipe_moves_into_its_cgroup_before_the_driver_loads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    seen: list[str] = []
+
+    def loaded() -> gpu.Driver:
+        seen.append((tmp_path / "cgroup.procs").read_text())
+        return driver_of(FakeCuda([1024 * MB], 10 * MB))
+
+    monkeypatch.setattr(gpu, "Driver", loaded)
+    assert gpu.main(["wipe", str(tmp_path)]) == 0
+    assert seen == ["0"]
+    monkeypatch.setattr(gpu, "Driver", lambda: driver_of(FakeCuda([1024 * MB], 0)))
+    assert gpu.main(["measure"]) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "gpus": 1,
+        "gpu_memory_mb": 1024,
+        "cuda": 13,
+    }
+
+
+def test_no_driver_is_an_error_not_a_crash(capsys: pytest.CaptureFixture[str]) -> None:
+    assert gpu.main(["measure"]) == 1
+    assert "libcuda.so.1" in capsys.readouterr().err
+
+
+def program(**more: Any) -> dict[str, Any]:
+    locked = LockedSet(Path("in/task/lock.json"), "task", "file:///store")
+    source = {"program": [Path("in/p")], "language": "python", "environment": locked}
+    return source | {"memory_limit": 64} | more
+
+
+def test_a_program_uses_no_gpu_unless_it_asks() -> None:
+    assert inputs.read_item("main-1", 1, program()).programs[0].gpus == 0
+    assert inputs.read_item("main-1", 1, program(gpus=2)).programs[0].gpus == 2
+    assert inputs.read_item("main-1", 1, program(gpus=1.0)).programs[0].gpus == 1
+
+
+@pytest.mark.parametrize("given", [-1, 1.5, True, "1"])
+def test_gpus_that_are_not_a_whole_number_are_refused(given: object) -> None:
+    with pytest.raises(
+        shared.PrimitiveError, match="gpus of run main-1 is not a whole"
+    ):
+        inputs.read_item("main-1", 1, program(gpus=given))
+
+
+def test_only_a_program_that_asks_for_a_gpu_gets_the_gpus_dev(tmp_path: Path) -> None:
+    for gpus, dev in ((0, box.BOX_DEV), (1, box.GPU_BOX_DEV)):
+        entry = inputs.read_item("main-1", 1, program(gpus=gpus)).programs[0]
+        command = box.isolate_command(
+            1, tmp_path / "meta", entry, [], ["run"], recipe("python")
+        )
+        assert f"--dir=dev={dev}:dev" in command
+
+
+def fake_dev(
+    tmp_path: Path, names: list[str], monkeypatch: pytest.MonkeyPatch
+) -> list[Path]:
+    dev = tmp_path / "dev"
+    dev.mkdir()
+    for name in names:
+        (dev / name).touch()
+    monkeypatch.setattr(box, "DEV", dev)
+    monkeypatch.setattr(box, "BOX_DEV", tmp_path / "boxdev")
+    monkeypatch.setattr(box, "GPU_BOX_DEV", tmp_path / "boxdev-gpu")
+    bound: list[Path] = []
+    monkeypatch.setattr(box, "mount", lambda source, *_: bound.append(source))
+    return bound
+
+
+def test_the_gpus_dev_holds_only_what_cuda_needs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gpus = ["nvidiactl", "nvidia-uvm", "nvidia0", "nvidia1"]
+    others = ["nvidia-uvm-tools", "nvidia-modeset", "nvidia-caps", "sda", "dri"]
+    bound = fake_dev(tmp_path, [*box.BOX_DEVICES, *gpus, *others], monkeypatch)
+    box.set_up_devices()
+    dev = tmp_path / "dev"
+    assert sorted(bound) == sorted(
+        [dev / name for name in box.BOX_DEVICES] * 2 + [dev / name for name in gpus]
+    )
+    shown = {each.name for each in (tmp_path / "boxdev-gpu").iterdir()}
+    assert shown == {*box.BOX_DEVICES, *gpus, *box.BOX_LINKS, "shm"}
+
+
+def test_a_machine_with_no_gpu_has_no_gpus_dev(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_dev(tmp_path, list(box.BOX_DEVICES), monkeypatch)
+    box.set_up_devices()
+    assert not (tmp_path / "boxdev-gpu").exists()
+
+
+def test_a_wipe_that_fails_is_an_error_of_the_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(box, "WIPE_CGROUP", tmp_path / "wipe")
+    ran: list[list[str]] = []
+
+    def failed(command: list[str], **_: Any) -> subprocess.CompletedProcess[bytes]:
+        ran.append(command)
+        return subprocess.CompletedProcess(
+            command, 1, b"", b"cuInit failed with CUDA error 100"
+        )
+
+    monkeypatch.setattr(subprocess, "run", failed)
+    with pytest.raises(
+        shared.PrimitiveError, match="could not be wiped: cuInit failed"
+    ):
+        box.wipe_gpus()
+    assert ran[0][2:] == [str(box.GPU_SCRIPT), "wipe", str(tmp_path / "wipe")]
