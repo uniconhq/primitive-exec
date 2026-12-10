@@ -115,7 +115,7 @@ jobs:
       env:
         RUNS: ${{ toJSON(fromJSON(inputs.run).runs) }}
         UNICON_STEP_MEMORY_MB: ${{ fromJSON(inputs.run).memory[format('{0}solution', inputs.prefix)] }}
-        TYPES: '{"environment": "file", "program": "folder", "language": "enum", "entry": "text", "data": "named_files", "manifest": "file", "cpu_time_limit": "number", "wall_time_limit": "number", "memory_limit": "number", "programs": {"environment": "file", "program": "folder", "language": "enum", "entry": "text", "data": "named_files", "manifest": "file", "cpu_time_limit": "number", "wall_time_limit": "number", "memory_limit": "number", "stops_others": "boolean"}, "links": "links"}'
+        TYPES: '{"environment": "file", "program": "folder", "language": "enum", "entry": "text", "data": "named_files", "manifest": "file", "cpu_time_limit": "number", "wall_time_limit": "number", "memory_limit": "number", "gpus": "number", "gpu_memory": "number", "programs": {"environment": "file", "program": "folder", "language": "enum", "entry": "text", "data": "named_files", "manifest": "file", "cpu_time_limit": "number", "wall_time_limit": "number", "memory_limit": "number", "gpus": "number", "gpu_memory": "number", "stops_others": "boolean"}, "links": "links"}'
         PORT_program/0: ${{ inputs.code }}
         PORT_language: ${{ inputs.language }}
         PORT_data/input: ${{ inputs.input }}
@@ -194,7 +194,7 @@ jobs:
       env:
         RUNS: ${{ toJSON(fromJSON(inputs.run).runs) }}
         UNICON_STEP_MEMORY_MB: ${{ fromJSON(inputs.run).memory[format('{0}compare', inputs.prefix)] }}
-        TYPES: '{"environment": "file", "program": "folder", "language": "enum", "entry": "text", "data": "named_files", "manifest": "file", "cpu_time_limit": "number", "wall_time_limit": "number", "memory_limit": "number", "programs": {"environment": "file", "program": "folder", "language": "enum", "entry": "text", "data": "named_files", "manifest": "file", "cpu_time_limit": "number", "wall_time_limit": "number", "memory_limit": "number", "stops_others": "boolean"}, "links": "links"}'
+        TYPES: '{"environment": "file", "program": "folder", "language": "enum", "entry": "text", "data": "named_files", "manifest": "file", "cpu_time_limit": "number", "wall_time_limit": "number", "memory_limit": "number", "gpus": "number", "gpu_memory": "number", "programs": {"environment": "file", "program": "folder", "language": "enum", "entry": "text", "data": "named_files", "manifest": "file", "cpu_time_limit": "number", "wall_time_limit": "number", "memory_limit": "number", "gpus": "number", "gpu_memory": "number", "stops_others": "boolean"}, "links": "links"}'
         PORT_program/0: '{"workflow": "/diff/"}'
         PORT_language: '"python"'
         PORT_manifest: '{"workflow": "/diff/program.yaml"}'
