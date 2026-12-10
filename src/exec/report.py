@@ -14,7 +14,7 @@ from stat import S_ISDIR, S_ISREG
 
 from exec.box import Run
 from exec.inputs import Declared
-from exec.shared import FILE_NAME
+from exec.shared import outbox_name_ok
 
 STDOUT = "stdout"
 """The file in a program's copied outbox that holds what it printed."""
@@ -204,12 +204,12 @@ def shown_bytes(content: bytes) -> str:
 
 
 def copy_outbox(outbox: Path, target: Path, room: int, files: int) -> bool:
-    """Copy into `target` every plain file and folder under a plain name
-    the program left in `outbox`, its box's processes all gone, and say
-    whether it fit: `room` bytes and `files` files and folders. What
-    does not fit is not copied at all. A `stdout` at its top is left out,
-    as what the program printed takes its place, and so are links, FIFOs
-    and other special files.
+    """Copy into `target` every plain file and folder the program left in
+    `outbox`, its box's processes all gone, and say whether it fit: `room`
+    bytes and `files` files and folders, each under a name an upload may
+    take (`outbox_name_ok`). What does not fit is not copied at all. A
+    `stdout` at its top is left out, as what the program printed takes its
+    place, and so are links, FIFOs and other special files.
 
     Nothing is read through a link: the outbox is opened without following
     one, as `read_values` opens it, and everything in it through its
@@ -221,15 +221,17 @@ def copy_outbox(outbox: Path, target: Path, room: int, files: int) -> bool:
         return True
     pending = [(top, target)]
     entries = 0
+    fits = True
     try:
-        while pending and entries <= files and room >= 0:
+        while pending and fits:
             directory, into = pending.pop()
             try:
                 for name, found in listed(directory, into == target):
                     entries += 1
                     if S_ISREG(found.st_mode):
                         room -= found.st_size
-                    if entries > files or room < 0:
+                    fits = entries <= files and room >= 0 and outbox_name_ok(name)
+                    if not fits:
                         break
                     if S_ISREG(found.st_mode):
                         copy_file(directory, name, into / name)
@@ -242,7 +244,7 @@ def copy_outbox(outbox: Path, target: Path, room: int, files: int) -> bool:
     finally:
         for directory, _ in pending:
             os.close(directory)
-    if entries <= files and room >= 0:
+    if fits:
         return True
     for path in target.iterdir():
         if path.is_dir():
@@ -253,13 +255,13 @@ def copy_outbox(outbox: Path, target: Path, room: int, files: int) -> bool:
 
 
 def listed(directory: int, top: bool) -> list[tuple[str, os.stat_result]]:
-    """The plain files and folders under plain names in the folder open on
-    `directory`, in name order, but a `stdout` at the `top`."""
+    """The plain files and folders in the folder open on `directory`, in
+    name order, but a `stdout` at the `top`."""
     with os.scandir(directory) as listing:
         names = sorted(entry.name for entry in listing)
     found = []
     for name in names:
-        if not FILE_NAME.fullmatch(name) or (top and name == STDOUT):
+        if top and name == STDOUT:
             continue
         status = os.stat(name, dir_fd=directory, follow_symlinks=False)
         if S_ISREG(status.st_mode) or S_ISDIR(status.st_mode):

@@ -195,9 +195,9 @@ def check(schema: dict[str, Any]) -> Check:
 def programs_check(schema: dict[str, Any]) -> Check:
     """Validate a document against one part of the contract.
 
-    For `outputs_file`, every entry must also carry `facts`, `outcome` and,
-    for each program named in `programs`, each fact the several-programs
-    form names as required, and nothing else but the optional facts and
+    For `outputs_file`, every entry must also carry `outcome` and, for each
+    program named in `programs`, each fact the several-programs form names
+    as required, and nothing else but the optional facts and
     that program's `values`, as `<name>.<value>`.
     """
     registry: Registry[Any] = Registry().with_resource(

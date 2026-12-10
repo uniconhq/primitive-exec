@@ -989,8 +989,10 @@ elif case == "outbox":
     os.symlink("/etc", "/box/out/plots/folder-link")
     os.mkfifo("/box/out/fifo")
     open("/box/out/.hidden", "w").write("x")
-    open(b"/box/out/\\xff", "w").write("x")
+    open("/box/out/my out.txt", "w").write("x")
     print("printed")
+elif case == "outbox-unnamed":
+    open(b"/box/out/\\xff", "w").write("x")
 elif case == "outbox-size":
     printed, left = (int(word) for word in given.readline().split())
     sys.stdout.write("y" * printed)
@@ -1190,11 +1192,12 @@ def programs_batch_ports(work: Path, items: list[TestItem]) -> list[tuple[str, P
 
 
 def facts_of(work: Path, outputs: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """One item's `facts.json`, every program's facts by name."""
-    document: dict[str, dict[str, Any]] = json.loads(
-        (work / str(outputs["facts"]["file"])).read_text()
-    )
-    return document
+    """One item's facts files, every program's facts by name."""
+    return {
+        key.removesuffix(".facts"): json.loads((work / str(each["file"])).read_text())
+        for key, each in outputs.items()
+        if key.endswith(".facts")
+    }
 
 
 def game(entrant: str, judge: str = "guess", **limits: float) -> Programs:

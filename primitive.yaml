@@ -98,7 +98,7 @@ forms:
   programs:
     description: Compiles programs once, runs them side by side, linked by pipes, each under its own limits, and records how each one ended.
     outputs_from: programs
-    limits: {time_ms: 14000, memory_mb: 64, pids: 1056, output_mb: 64, gpus: 0, once_time_ms: 40000}
+    limits: {time_ms: 14000, memory_mb: 64, pids: 1056, output_mb: 512, gpus: 0, once_time_ms: 40000}
     limits_from:
       time_ms:
         - {max: programs.cpu_time_limit, scale: 4000, add: 6000}
@@ -200,14 +200,14 @@ forms:
             type: text
             once: true
             description: What the compiler printed for the program, up to 64 KB.
+          facts:
+            type: file
+            description: The program's facts and the values it wrote, as one JSON file, for a verdict script to read.
       links:
         type: links
         optional: true
         description: The pipes between the programs, each "<from> -> <to>", the writer's file /pipes/to_<to> and the reader's /pipes/from_<from>.
     outputs:
-      facts:
-        type: file
-        description: Every program's facts and the values it wrote, as one JSON file, for a verdict script to read.
       outcome:
         type: outcome
         description: Whether every program was started and measured, or a source did not compile.

@@ -397,13 +397,13 @@ WALL_CLOCK_MESSAGE = "Time limit exceeded (wall clock)"
 @dataclass
 class Running:
     """One program while the item runs: its entry, its box and that box's
-    folder, the folder its outbox is copied to and the bytes and entries it
-    may give back there, its ends of the links (`make_links`), the isolate
-    that keeps it, a descriptor for that process and one on its box's
-    `cgroup.events`, and the thread reading its standard output. `seen`
-    says the box's cgroup has been seen holding a process, `ended_at` is in
-    milliseconds from just before the first program started, `stopped_by`
-    what stopped it, and `run` what it did, once its isolate has exited.
+    folder, the folder its outbox is copied to, its ends of the links
+    (`make_links`), the isolate that keeps it, a descriptor for that
+    process and one on its box's `cgroup.events`, and the thread reading
+    its standard output. `seen` says the box's cgroup has been seen holding
+    a process, `ended_at` is in milliseconds from just before the first
+    program started, `stopped_by` what stopped it, and `run` what it did,
+    once its isolate has exited.
     """
 
     entry: Entry
@@ -411,8 +411,6 @@ class Running:
     out_of_memory: int | None
     box: Path
     output: Path
-    room: int
-    files: int
     meta: Path
     errors: Path
     ends: list[int] = field(default_factory=list)
@@ -437,23 +435,20 @@ def run_programs(
 ) -> dict[str, object]:
     """Run an item of the several-programs form, its programs side by side,
     each as `compiled` holds it, in a fresh box, and return its outputs:
-    each program's outbox as `<name>.output` and its facts as
-    `<name>.<fact>`, the values of each given a manifest as
-    `<name>.<value>`, the facts of all as the file `facts`, and the outcome,
-    `finished`.
+    each program's outbox as `<name>.output`, its facts as `<name>.<fact>`
+    and as the file `<name>.facts`, the values of each given a manifest as
+    `<name>.<value>`, and the outcome, `finished`.
 
     Each box's folder is a tmpfs of its own, laid out as exec's:
     `/box/program`, the copy of the program, `/box/run`, its working
     directory, `/box/out`, its outbox, and `/box/tmp` and `/box/shm`. Its
     pipes are under `/pipes` (`make_links`). Each program's own data, linked
     into `data/<name>`, is bound at `/data`. Every box is made and filled
-    before the first program starts. Each program may give back an equal
-    share of `OUTPUT_LIMIT` and of `OUTBOX_FILES`.
+    before the first program starts. Each program may give back
+    `OUTPUT_LIMIT` and `OUTBOX_FILES`, as one alone may.
     """
     out = root / "out" / str(item.number)
     out.mkdir(parents=True, exist_ok=True)
-    room = OUTPUT_LIMIT // len(item.programs)
-    files = OUTBOX_FILES // len(item.programs)
     pipes = scratch / "pipes" / str(item.number)
     read_ahead(path for entry in item.programs for path in entry.data.values())
     with contextlib.ExitStack() as stack:
@@ -472,8 +467,6 @@ def run_programs(
                 out_of_memory=recipe(own.language).out_of_memory,
                 box=box,
                 output=out / entry.name,
-                room=room,
-                files=files,
                 meta=scratch / f"meta-{number}",
                 errors=scratch / f"errors-{number}",
             )
@@ -500,15 +493,15 @@ def run_programs(
             each.keeper = start(each, program, pipes, data, stack)
         watch(running, started)
         facts = {each.entry.name: program_facts(each) for each in running}
-    write_json(out / "facts.json", facts)
     outputs: dict[str, object] = {}
     for name, found in facts.items():
+        write_json(out / f"{name}.json", found)
         outputs[f"{name}.output"] = {"folder": f"out/{item.number}/{name}"}
+        outputs[f"{name}.facts"] = {"file": f"out/{item.number}/{name}.json"}
         outputs |= {f"{name}.{fact}": found[fact] for fact in FACTS if fact in found}
         written = found.get("values", {})
         assert isinstance(written, dict)
         outputs |= {f"{name}.{value}": each for value, each in written.items()}
-    outputs["facts"] = {"file": f"out/{item.number}/facts.json"}
     outputs["outcome"] = "finished"
     return outputs
 
@@ -583,7 +576,7 @@ def start(
     Docker mounts a tmpfs; in a user namespace that flag cannot be taken
     away, so the folder is bound `noexec` too, or isolate could not bind
     it. Standard input is `/dev/null`, and standard output is read into its
-    outbox's copy as `stdout`, up to its share of `OUTPUT_LIMIT` and one
+    outbox's copy as `stdout`, up to `OUTPUT_LIMIT` and one
     byte more, as exec reads a run's. Standard error goes nowhere.
     """
     entry = each.entry
@@ -619,7 +612,7 @@ def start(
     assert keeper.stdout is not None
     each.reader = threading.Thread(
         target=keep,
-        args=(keeper.stdout, each.output / STDOUT, each.room, each.printed),
+        args=(keeper.stdout, each.output / STDOUT, OUTPUT_LIMIT, each.printed),
         daemon=True,
     )
     each.reader.start()
@@ -756,7 +749,7 @@ def reap(each: Running) -> None:
     each.reader.join()
     run = finish(each, code)
     fits = not run.over_output and copy_outbox(
-        each.box / OUTBOX, each.output, each.room - each.printed[0], each.files
+        each.box / OUTBOX, each.output, OUTPUT_LIMIT - each.printed[0], OUTBOX_FILES
     )
     each.run = replace(
         run, no_inodes=os.statvfs(each.box).f_ffree == 0, over_output=not fits
@@ -787,7 +780,7 @@ def finish(each: Running, code: int) -> Run:
         returncode=returncode,
         cpu_seconds=float(found.get("time", "0")),
         memory_kb=int(found.get("cg-mem", "0")),
-        over_output=each.printed[0] > each.room,
+        over_output=each.printed[0] > OUTPUT_LIMIT,
         out_of_memory=found.get("cg-oom-killed") == "1",
         interrupted=interrupted,
         wall_clock=status == "TO" and found.get("message") == WALL_CLOCK_MESSAGE,

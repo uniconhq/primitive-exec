@@ -2,7 +2,7 @@
 root, through `userns.py` (see `conftest.py`).
 
 Every program is given as its source, which exec compiles before the
-runs. The verdict script of `unicon/interactive@v3` is run on exec's image
+runs. The verdict script of `judgekit/interactive@v1` is run on exec's image
 over the facts interact wrote, the two chained by hand as the forge will
 chain them.
 """
@@ -115,8 +115,8 @@ def test_the_guessing_game_through_the_image(
     tmp_path: Path, run_image: RunImage, programs_check: Check
 ) -> None:
     """The inputs and the outputs are the contract's, each program's facts
-    and the judge's values `<name>.<fact>`, and `facts` the file of
-    them."""
+    and the judge's values `<name>.<fact>`, and `<name>.facts` the file of
+    its facts."""
     work = tmp_path / "work"
     items: list[TestItem] = [
         ("main-guess", game("guess"), GAME_LINKS),
@@ -142,7 +142,7 @@ def test_the_guessing_game_through_the_image(
     )
     facts = facts_of(work, outputs["main-wrong"])
     assert facts["judge"]["values"]["verdict"] == "wrong_answer"
-    assert outputs["main-slow"]["facts"] == {"file": "out/3/facts.json"}
+    assert outputs["main-slow"]["judge.facts"] == {"file": "out/3/judge.json"}
 
 
 def test_native_programs_compile_and_play(tmp_path: Path, run_image: RunImage) -> None:
@@ -198,11 +198,11 @@ def verdicts(
     tmp_path: Path,
     run_image: RunImage,
     script: str,
-    facts: list[tuple[str, bytes]],
+    facts: list[tuple[str, dict[str, bytes]]],
 ) -> dict[str, Any]:
     """Run the verdict script on this image's one-program form over each
-    item's facts, as the `decide` step of `unicon/interactive@v3` does, and
-    return its outputs.json."""
+    item's facts, the entrant's and the judge's, as the `decide` step of
+    `judgekit/interactive@v1` does, and return its outputs.json."""
     manifest = yaml.safe_load((SIBLING_VERDICT / "program.yaml").read_text())
     work = tmp_path / f"exec-{len(list(tmp_path.glob('exec-*')))}"
     task = work / TASK
@@ -210,16 +210,17 @@ def verdicts(
     (task / "verdict" / "verdict.py").write_text(script)
     (task / "program.yaml").write_text(json.dumps(manifest))
     runs = []
-    for number, (run, content) in enumerate(facts, 1):
+    for number, (run, files) in enumerate(facts, 1):
         (task / str(number)).mkdir()
-        (task / str(number) / "facts").write_bytes(content)
+        for name, content in files.items():
+            (task / str(number) / name).write_bytes(content)
         ports = {
             "program": [Task("verdict/")],
             "language": "python",
             "manifest": Task("program.yaml"),
             "cpu_time_limit": 5,
             "memory_limit": 64,
-            "data": {"facts": Task(f"{number}/facts")},
+            "data": {name: Task(f"{number}/{name}") for name in files},
         }
         runs.append((run, ports))
     attach(work, runs)
@@ -262,7 +263,11 @@ def test_interactive_v1_judges_through_both_forms(
     batch_inputs(work, items)
     outputs = by_run(run_image(work, container_limits(items)))
     facts = {
-        run: (work / outputs[run]["facts"]["file"]).read_bytes() for run in expected
+        run: {
+            name: (work / outputs[run][f"{name}.facts"]["file"]).read_bytes()
+            for name in ("entrant", "judge")
+        }
+        for run in expected
     }
     assert {run for run in expected if "judge.values_error" in outputs[run]} == {
         run for run, (_, verdict) in expected.items() if not verdict

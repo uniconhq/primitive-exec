@@ -260,7 +260,9 @@ def test_an_outbox_comes_back_as_the_output_folder(
     assert printed(work, outputs) == "printed\n"
     folder = work / "out" / "1" / "output"
     assert sorted(str(path.relative_to(folder)) for path in folder.rglob("*")) == [
+        ".hidden",
         "again.txt",
+        "my out.txt",
         "notes.txt",
         "plots",
         "plots/inner",
@@ -273,6 +275,16 @@ def test_an_outbox_comes_back_as_the_output_folder(
         assert stat.S_ISDIR(found.st_mode) or (
             stat.S_ISREG(found.st_mode) and found.st_nlink == 1
         ), path
+
+
+def test_an_outbox_name_an_upload_cannot_take_is_output_limit(
+    tmp_path: Path, run_image: RunImage
+) -> None:
+    """A name that is not UTF-8 is reported as an outbox past its cap is,
+    never dropped without a word."""
+    work = tmp_path / "work"
+    outputs = run_batch(run_image, work, PROGRAM, [("main-1", "outbox-unnamed\n")])
+    assert outcomes(outputs) == {"main-1": "output_limit"}
 
 
 def test_output_over_the_limit_is_cut(tmp_path: Path, run_image: RunImage) -> None:

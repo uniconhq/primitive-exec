@@ -16,12 +16,34 @@ SCHEMA_VERSION = 6
 OUTPUT_LIMIT = 32 * 1024 * 1024
 """The most bytes a run's standard output and outbox hold together."""
 OUTBOX_FILES = 1000
-"""The most files and folders a program's outbox may hold, shared equally
-between the programs of a several-programs item."""
+"""The most files and folders a program's outbox may hold."""
 RUN_PATH = "/env/bin:/usr/local/bin:/usr/bin:/bin"
 FILE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
-"""A name a data item is placed under in `/data`, or an outbox entry is
-copied under: never `.` or `..`, never a path, never hidden."""
+"""A name a data item is placed under in `/data`: never `.` or `..`, never
+a path, never hidden."""
+UNSAFE_CHARACTERS = frozenset('\\?#%:*"<>|[')
+
+
+def outbox_name_ok(name: str) -> bool:
+    """Whether an outbox entry may be copied under `name`: the rule forge
+    holds an upload's name to (`filename_problem`)."""
+    return (
+        0 < len(name) <= 255
+        and name not in (".", "..")
+        and not any(
+            each in UNSAFE_CHARACTERS or ord(each) < 32 or each == "\x7f"
+            for each in name
+        )
+        and "/" not in name
+        and name == name.strip()
+        and name.lower().rstrip(".") != ".git"
+        and name.lower() != "git~1"
+        and name != ".gitattributes"
+        # A byte that is not UTF-8 is listed as a surrogate.
+        and not any("\udc80" <= each <= "\udcff" for each in name)
+    )
+
+
 DECLARATION = Path("/usr/local/lib/unicon-exec/primitive.yaml")
 """exec's `primitive.yaml`, which the image keeps beside exec's package."""
 

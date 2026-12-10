@@ -141,7 +141,7 @@ def test_the_guessing_game_correct_wrong_and_too_slow(run: Any) -> None:
     assert outputs["main-guess"]["judge.guesses"] == 10
     assert outputs["main-guess"]["judge.verdict"] == "accepted"
     assert outputs["main-guess"]["entrant.ended"] == "finished"
-    assert outputs["main-guess"]["facts"] == {"file": "out/1/facts.json"}
+    assert outputs["main-guess"]["entrant.facts"] == {"file": "out/1/entrant.json"}
 
     wrong = done.facts("main-wrong")
     assert wrong["judge"]["values"] == {
@@ -544,7 +544,7 @@ def test_each_item_has_fresh_boxes(run: Any) -> None:
         ]
     )
     assert done.facts("main-2")["a"]["values"]["message"] == "[] []"
-    assert done.outputs["main-2"]["facts"] == {"file": "out/2/facts.json"}
+    assert done.outputs["main-2"]["a.facts"] == {"file": "out/2/a.json"}
 
 
 def test_eight_programs_run_side_by_side(run: Any) -> None:
@@ -805,16 +805,17 @@ def test_each_program_gives_back_its_outbox(run: Any) -> None:
 
 
 @pytest.mark.parametrize(
-    ("megabytes", "ended"), [(15, "finished"), (17, "output_limit")]
+    ("megabytes", "ended"), [(31, "finished"), (33, "output_limit")]
 )
-def test_each_program_has_an_equal_share_of_the_output_limit(
+def test_each_program_has_the_whole_output_limit_of_its_own(
     run: Any, megabytes: int, ended: str
 ) -> None:
-    """Two programs may give back 16 MB each; one over its share keeps only
-    what it printed and stops the other."""
+    """Each of two programs may give back 32 MB, as one alone may; one over
+    it keeps only what it printed and stops the other. What it leaves is in
+    its box's memory, so it is given room for it."""
     programs = {
         "a": program("sleep", cpu_time_limit=5),
-        "big": program(f"leave-out {megabytes}", stops_others=True),
+        "big": program(f"leave-out {megabytes}", stops_others=True, memory_limit=128),
     }
     done = run([("main-1", programs, [])])
     facts = done.facts("main-1")
@@ -827,15 +828,15 @@ def test_each_program_has_an_equal_share_of_the_output_limit(
 @pytest.mark.parametrize(
     ("files", "ended"),
     [
-        (shared.OUTBOX_FILES // 2, "finished"),
-        (shared.OUTBOX_FILES // 2 + 1, "output_limit"),
+        (shared.OUTBOX_FILES, "finished"),
+        (shared.OUTBOX_FILES + 1, "output_limit"),
     ],
 )
-def test_each_program_has_an_equal_share_of_the_outbox_entries(
+def test_each_program_has_the_whole_outbox_entries_of_its_own(
     run: Any, files: int, ended: str
 ) -> None:
-    """Two programs may give back half the entries each; one over its share
-    keeps only what it printed and stops the other."""
+    """Each of two programs may give back as many entries as one alone may;
+    one over it keeps only what it printed and stops the other."""
     programs = {
         "a": program("sleep", cpu_time_limit=5),
         "big": program(f"leave-files {files}", stops_others=True),
@@ -916,7 +917,7 @@ def test_a_program_that_did_not_finish_gives_why_not_its_values(run: Any) -> Non
 
 def test_the_declaration_names_every_fact() -> None:
     port = declaration("programs")["inputs"]["programs"]
-    assert tuple(port["outputs"]) == ("output", *programs.FACTS, "log")
+    assert tuple(port["outputs"]) == ("output", *programs.FACTS, "log", "facts")
     assert port["outputs"]["log"]["once"] is True
     ended = port["outputs"]["ended"]
     assert ended["type"] == "outcome"

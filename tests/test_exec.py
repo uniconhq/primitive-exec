@@ -1711,9 +1711,11 @@ def test_a_finished_run_gives_its_values_or_why_not(tmp_path: Path) -> None:
 
 
 def test_an_outbox_is_copied_without_links_or_special_files(tmp_path: Path) -> None:
-    """Plain files and folders under plain names are copied, as files of
-    their own; a link, a FIFO, a hidden name and a top `stdout` are not."""
-    outbox = write_outbox(tmp_path / "box", {"notes": b"kept", ".hidden": b"x"})
+    """Plain files and folders under the names an upload takes are copied,
+    as files of their own; a link, a FIFO and a top `stdout` are not."""
+    outbox = write_outbox(
+        tmp_path / "box", {"notes": b"kept", ".hidden": b"x", "my out.txt": b"y"}
+    )
     (outbox / "plots" / "inner").mkdir(parents=True)
     (outbox / "plots" / "inner" / "two").write_text("2")
     (outbox / "plots" / "stdout").write_text("deep")
@@ -1731,7 +1733,9 @@ def test_an_outbox_is_copied_without_links_or_special_files(tmp_path: Path) -> N
         for path in target.rglob("*")
     }
     assert found == {
+        ".hidden": "x",
         "again": "kept",
+        "my out.txt": "y",
         "notes": "kept",
         "plots": None,
         "plots/inner": None,
@@ -1779,6 +1783,24 @@ def test_an_outbox_over_its_entries_leaves_only_stdout(
     assert len(list(target.iterdir())) == (files + 2 if fits else 1)
 
 
+@pytest.mark.parametrize(
+    "name", ["a:b", "tab\there", "a\x7fb", " lead", ".git", ".gitattributes"]
+)
+def test_an_outbox_holding_a_name_an_upload_refuses_is_over_its_cap(
+    tmp_path: Path, name: str
+) -> None:
+    """Never dropped without a word: the program ends `output_limit`, as
+    an outbox past its cap does."""
+    outbox = write_outbox(tmp_path / "box", {"kept": b"1"})
+    (outbox / "deep").mkdir()
+    (outbox / "deep" / name).write_bytes(b"x")
+    target = tmp_path / "output"
+    target.mkdir()
+    (target / "stdout").write_text("printed")
+    assert not report.copy_outbox(outbox, target, 100, shared.OUTBOX_FILES)
+    assert [path.name for path in target.iterdir()] == ["stdout"]
+
+
 def test_an_outbox_that_is_a_link_is_copied_as_empty(tmp_path: Path) -> None:
     hidden = write_outbox(tmp_path / "hidden", {"token": b"secret"})
     (tmp_path / "box").symlink_to(hidden)
@@ -1791,15 +1813,17 @@ def test_an_outbox_that_is_a_link_is_copied_as_empty(tmp_path: Path) -> None:
 def test_the_outbox_comes_back_beside_what_was_printed(
     run: Any, tmp_path: Path
 ) -> None:
-    """Its plain files and folders come back as files of their own, its
-    links, FIFOs and hidden names do not, and a `stdout` it wrote is
-    replaced by what it printed."""
+    """Its plain files and folders come back as files of their own, under
+    any name an upload takes, its links and FIFOs do not, and a `stdout` it
+    wrote is replaced by what it printed."""
     work = tmp_path / "work"
     outputs = by_run(run([("main-1", "outbox\n")]))["main-1"]
     assert outputs["ended"] == "finished"
     assert outputs["output"] == {"folder": "out/1/output"}
     assert printed(work, outputs) == "printed\n"
     assert outbox_of(work, outputs["output"]) == {
+        ".hidden": "x",
+        "my out.txt": "x",
         "again.txt": "kept\n",
         "notes.txt": "kept\n",
         "plots/inner/two": "2",
@@ -1807,7 +1831,9 @@ def test_the_outbox_comes_back_beside_what_was_printed(
     }
     folder = work / "out" / "1" / "output"
     assert sorted(str(path.relative_to(folder)) for path in folder.rglob("*")) == [
+        ".hidden",
         "again.txt",
+        "my out.txt",
         "notes.txt",
         "plots",
         "plots/inner",
