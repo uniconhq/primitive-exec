@@ -8,8 +8,9 @@ Python's standard library alone, so it runs as a script, apart from exec:
     python3 -I gpu.py wipe <cgroup>
 
 `measure` prints the GPUs' count, the smallest one's memory in MB and the
-major of the newest CUDA the driver runs, as JSON; the setup script of a
-grading machine labels the machine by it. `wipe` fills every GPU's free
+major of the newest CUDA the driver runs, as JSON, the figures a grading
+machine's setup script labels it by, read there with its own copy of
+these calls, since setup pulls no exec. `wipe` fills every GPU's free
 memory with zeros, from inside `<cgroup>`, so its own memory is not the
 step's; exec runs it before each box of a program that uses a GPU. Its
 memory goes back to the driver when it exits.
