@@ -281,6 +281,8 @@ def container_limits(
     items: int,
     wall_time_limit: float | None = None,
     language: str = "python",
+    gpus: float | None = None,
+    gpu_memory: float | None = None,
 ) -> dict[str, int]:
     """The container limits the harness gives a batch, from the declaration.
 
@@ -296,6 +298,8 @@ def container_limits(
         "wall_time_limit": wall_time_limit,
         "memory_limit": memory_limit,
         "language": language,
+        "gpus": gpus,
+        "gpu_memory": gpu_memory,
     }
     limits: dict[str, int] = {}
     for name, value in document["limits"].items():
@@ -330,6 +334,8 @@ def limits_of(work: Path) -> dict[str, int]:
         len(json.loads(env["RUNS"])),
         given("wall_time_limit"),
         given("language"),
+        given("gpus"),
+        given("gpu_memory"),
     )
 
 
