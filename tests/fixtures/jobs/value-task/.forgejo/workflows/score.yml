@@ -11,6 +11,9 @@ jobs:
     timeout-minutes: 5
     container:
       image: ${{ fromJSON(inputs.run).exec_image }}
+      credentials:
+        username: x-access-token
+        password: ${{ github.token }}
     steps:
     - run: "case \"$RESULTS\" in \"$ORIGIN\"/*) ;; *) echo \"fetch: the results link is not the store's\" >&2; exit 1 ;; esac\nmkdir -p step/out\ncurl --fail --silent --show-error --max-redirs 0 --proto \"=${ORIGIN%%:*}\" --max-filesize 16384 --output step/out/runs.json \"$RESULTS\""
       env:
@@ -28,6 +31,9 @@ jobs:
     timeout-minutes: ${{ fromJSON(inputs.run).minutes['exec-mean'] }}
     container:
       image: ${{ fromJSON(inputs.run).exec_image }}
+      credentials:
+        username: x-access-token
+        password: ${{ github.token }}
       volumes:
       - unicon-cache:/cache
     steps:

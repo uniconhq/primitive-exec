@@ -48,6 +48,9 @@ jobs:
     timeout-minutes: ${{ fromJSON(inputs.run).minutes[format('{0}solution', inputs.prefix)] }}
     container:
       image: ${{ fromJSON(inputs.run).exec_image }}
+      credentials:
+        username: x-access-token
+        password: ${{ github.token }}
       volumes:
       - unicon-cache:/cache
     steps:
@@ -133,6 +136,9 @@ jobs:
     timeout-minutes: ${{ fromJSON(inputs.run).minutes[format('{0}compare', inputs.prefix)] }}
     container:
       image: ${{ fromJSON(inputs.run).exec_image }}
+      credentials:
+        username: x-access-token
+        password: ${{ github.token }}
       volumes:
       - unicon-cache:/cache
     steps:
