@@ -1091,6 +1091,8 @@ class Spec:
     data: dict[str, bytes] = field(default_factory=dict)
     manifest: dict[str, Any] | None = None
     stops_others: bool = False
+    gpus: int | None = None
+    gpu_memory: int | None = None
 
 
 Programs = dict[str, Spec]
