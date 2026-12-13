@@ -1271,7 +1271,7 @@ def test_two_steps_at_once_share_a_process_count_only_on_the_same_users(
         forked.append(int(printed(work, outputs).split()[1]))
     for number in range(2):
         cgroup = box.CGROUP / f"apart-{number}"
-        for inner in ("step/isolate", "step/main", "step"):
+        for inner in ("step/isolate", "step/main", "step", "wipe"):
             (cgroup / inner).rmdir()
         cgroup.rmdir()
     if apart:
