@@ -33,6 +33,13 @@ RUN git clone --quiet https://github.com/ioi/isolate /src \
 COPY src/box-launch.c /box-launch.c
 RUN gcc -O2 -Wall -Wextra -Werror -static -o /out/usr/local/bin/box-launch \
     /box-launch.c -lseccomp
+# src/gpu-shim.c, preloaded into each program that uses a GPU, so CUDA can
+# start under a box's read-only /proc (see the file). It is a shared
+# library, so it links the image's libc, as the programs do.
+COPY src/gpu-shim.c /gpu-shim.c
+RUN mkdir -p /out/usr/local/lib \
+    && gcc -O2 -Wall -Wextra -Werror -shared -fPIC \
+       -o /out/usr/local/lib/unicon-gpu-shim.so /gpu-shim.c -ldl
 
 
 FROM isolate AS installer

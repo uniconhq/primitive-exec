@@ -65,6 +65,11 @@ GPU_DEVICES = re.compile(r"nvidiactl|nvidia-uvm|nvidia[0-9]+")
 """NVIDIA's devices CUDA needs: the control device, unified memory and each
 GPU. Not `nvidia-uvm-tools` (profiling), `nvidia-modeset` (display) or
 `nvidia-caps` (MIG)."""
+GPU_SHIM = Path("/usr/local/lib/unicon-gpu-shim.so")
+"""The image's library from `src/gpu-shim.c`, preloaded into every program
+that uses a GPU: CUDA names its threads by writing /proc/self/task/<tid>/comm,
+which a box's read-only /proc refuses, and then fails to start; the shim
+sends that one write to /dev/null."""
 GPU_SCRIPT = Path(__file__).with_name("gpu.py")
 WIPE_CGROUP = CGROUP / "wipe"
 """Where the wipe runs, beside the step's cgroup, so the memory its CUDA
@@ -273,7 +278,8 @@ def isolate_command(
     and its processes the recipe's.
 
     The environment holds only `PATH`, `HOME` and `TMPDIR`, both the working
-    directory, `LANG=C.UTF-8` and the recipe's run environment. The options
+    directory, `LANG=C.UTF-8` and the recipe's run environment, and for a
+    program that uses a GPU, `LD_PRELOAD` naming `GPU_SHIM` first. The options
     in `more` are the caller's own, then the recipe's. Standard error goes
     nowhere.
     """
@@ -284,6 +290,9 @@ def isolate_command(
     limits = Limits(entry.cpu_limit, entry.wall_limit, memory_kb, own.processes)
     options = [*more, *own.box, "--chdir=/box/run", "--stderr=/dev/null"]
     dev = GPU_BOX_DEV if entry.gpus else BOX_DEV
+    if entry.gpus:
+        preloaded = env.get("LD_PRELOAD")
+        env["LD_PRELOAD"] = f"{GPU_SHIM} {preloaded}" if preloaded else str(GPU_SHIM)
     return box_command(number, meta, limits, env, options, run, dev)
 
 

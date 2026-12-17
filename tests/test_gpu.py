@@ -179,6 +179,18 @@ def test_only_a_program_that_asks_for_a_gpu_gets_the_gpus_dev(tmp_path: Path) ->
         assert f"--dir=dev={dev}:dev" in command
 
 
+def test_only_a_program_that_asks_for_a_gpu_gets_the_shim(tmp_path: Path) -> None:
+    preload = f"--env=LD_PRELOAD={box.GPU_SHIM}"
+    for gpus, shimmed in ((0, False), (1, True)):
+        entry = inputs.read_item("main-1", 1, program(gpus=gpus)).programs[0]
+        command = box.isolate_command(
+            1, tmp_path / "meta", entry, [], ["run"], recipe("python")
+        )
+        assert (preload in command) is shimmed
+        # /proc stays as isolate mounts it, read-only.
+        assert not any(part.startswith("--dir=proc") for part in command)
+
+
 def fake_dev(
     tmp_path: Path, names: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> list[Path]:
