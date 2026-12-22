@@ -1,10 +1,8 @@
 """The program run in-process: its inputs, and every program it runs, each in
 an isolate box of its own.
 
-The tests that run programs need root and isolate, as a step does, so they
-are skipped elsewhere and run in the privileged test container
-(`tests/Dockerfile`), started by `test_image.py`, where `UNICON_TESTS_IN_BOXES`
-makes a skip a failure.
+The tests that run programs need root and isolate, so they run in the
+privileged test container, where `UNICON_TESTS_IN_BOXES` makes a skip a failure.
 """
 
 import itertools
@@ -119,10 +117,8 @@ def program(args: str, **options: Any) -> Spec:
 
 
 def test_the_guessing_game_correct_wrong_and_too_slow(run: Any) -> None:
-    """One batch, three items: a right entrant is the judge's `accepted` with its
-    values as outputs; a wrong one the judge's `wrong_answer`; a slow one over its time
-    limit, which stops the judge before it reads the entrant gone, so the
-    judge gives no values, only why."""
+    """A slow entrant over its time limit stops the judge before it reads the
+    entrant gone, so the judge gives no values, only why."""
     done = run(
         [
             ("main-guess", game("guess"), GAME_LINKS),

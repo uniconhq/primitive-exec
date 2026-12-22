@@ -1,8 +1,5 @@
 """The image, run on Docker as an exec step container is: privileged, as
-root, through `userns.py` (see `conftest.py`).
-
-Every test gives exec a program's source, which it compiles in its own
-compile box before the runs, so these tests are also the check that each
+root, through `userns.py`. These tests are also the check that each
 language compiles and runs in one step.
 """
 
@@ -110,8 +107,6 @@ def run_batch(
     data: dict[str, dict[str, bytes]] | None = None,
     language: str = "python",
 ) -> dict[str, dict[str, Any]]:
-    """Run one batch, of `source` in `language`, under the container limits
-    the declaration gives it."""
     batch_inputs(
         work,
         source,
@@ -126,7 +121,6 @@ def run_batch(
 
 
 def outcomes(outputs: dict[str, dict[str, Any]]) -> dict[str, object]:
-    """How each item's program ended."""
     return {test: entry["ended"] for test, entry in outputs.items()}
 
 
@@ -288,7 +282,6 @@ def test_an_outbox_name_an_upload_cannot_take_is_output_limit(
 
 
 def test_output_over_the_limit_is_cut(tmp_path: Path, run_image: RunImage) -> None:
-    """Printing past the output limit is `output_limit`, with the output cut there."""
     binary = PROGRAM
     work = tmp_path / "work"
     items = [("main-flood", "flood\n")]
@@ -758,7 +751,6 @@ def test_a_native_run_reads_nothing_another_run_left(
 
 
 def test_a_c_program_compiles_and_runs(tmp_path: Path, run_image: RunImage) -> None:
-    """A C program exec compiled runs in a box."""
     binary, language = {"main.c": C}, "c"
     work = tmp_path / "work"
     items = [("main-1", "21\n"), ("main-2", "-4\n")]
@@ -1096,9 +1088,7 @@ def test_a_hard_limit_on_open_files_too_low_for_isolate_stops_the_step(
 def test_the_in_process_tests_pass_in_the_test_container(
     image: str, rootless: bool, environment_cache: str
 ) -> None:
-    """`test_exec.py` and `test_compile.py` in the test container built on
-    the image, privileged,
-    as root through `userns.py`, or as it is on a rootless daemon, where
+    """`test_exec.py` and `test_compile.py` in the test container, where
     every test that runs programs makes its boxes as a step does and none
     is skipped."""
     tag = f"{NAME}:test-container"
@@ -1545,7 +1535,7 @@ def test_a_step_whose_disk_fills_ends_with_its_error_and_room_for_it(
 ) -> None:
     """A step whose `/work` is full, here a small tmpfs a run's output
     under `out/` filled, ends with the full disk as its error, which the
-    harness takes as a `system_error` (#287): exec removes what it wrote
+    harness takes as a `system_error`: exec removes what it wrote
     for the runs to make room for `outputs.json`, and writes it."""
     from conftest import docker
     from support import RUN_DOCUMENT, USERNS, step_flags
@@ -1608,8 +1598,8 @@ def toolchain_command() -> str:
 
 def test_the_toolchain_line_hashes_every_file_exec_assembles_with(image: str) -> None:
     """The line changes with any file under /usr/local/lib/unicon-exec,
-    rattler's and uv's among them, and not with the bytecode compileall wrote, which
-    holds the time it was written (#571)."""
+    rattler's and uv's among them, and not with the bytecode compileall
+    wrote, which holds the time it was written."""
     folder = "/usr/local/lib/unicon-exec"
 
     def line(change: str) -> str:

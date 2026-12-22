@@ -1,8 +1,6 @@
-"""Building a locked Python package that has no wheel, from its source,
-on this machine: in the compile box, with no network, against the
-toolchain being assembled, bound read-only at `/env`, and only the locked
-build wheels to build with. The wheel it makes is kept in the store, so
-each machine builds a package once.
+"""Building a locked Python package that has no wheel, from its source, in
+the compile box with no network. The wheel it makes is kept in the store,
+so each machine builds a package once.
 """
 
 import email.parser
@@ -49,8 +47,6 @@ BUILT_LIMIT = 256 * 1024 * 1024
 
 
 def built_wheels(fetched: Path, lock: Lock, folder: Path, tools: str) -> list[Path]:
-    """The wheel of each of the lock's sources, built for this machine,
-    taken from the store, `wheels/<key>/<file name>`, or built now."""
     if not lock.sdists:
         return []
     store = cache.CACHE / "store" / "wheels"
@@ -91,12 +87,9 @@ def build_wheel(
     sdist: dict[str, Any],
     memory_kb: int,
 ) -> Path:
-    """Build the wheel of `source` in the compile box, with `memory_kb`,
-    by its build backend
-    (`HOOKS`) run by the Python at `/env`, from the locked build wheels
-    alone, installed for it first, and return it, in a folder of its own
-    beside `source`. uv cannot run in a box, whose filter refuses the file
-    locks it takes."""
+    """Build the wheel of `source` in the compile box by its build backend,
+    run by the Python at `/env`. uv cannot run in a box, whose filter
+    refuses the file locks it takes."""
     # The folder is made private; the box's user reads it at `/env`.
     folder.chmod(0o755)
     with fresh_box(COMPILE_BOX, BUILD_BOX_KB) as box:
@@ -155,8 +148,7 @@ def build_wheel(
 
 
 def install_tools(tooling: list[Path], target: Path, folder: Path) -> None:
-    """Install the build wheels into `target` with uv, for the toolchain's
-    Python, offline; installing a wheel runs none of its code."""
+    """Installing a wheel runs none of its code."""
     command = [str(UV), "pip", "install", "--offline", "--no-index", "--no-deps"]
     command += ["--no-config", "--no-progress", "--no-cache", "--link-mode", "copy"]
     command += ["--python", str(folder / "bin" / "python3"), "--target", str(target)]
@@ -176,9 +168,9 @@ def install_tools(tooling: list[Path], target: Path, folder: Path) -> None:
 def check_needs(prefix: Path, lock: Lock) -> None:
     """Fail the build when a built source needs a package the lock lacks,
     since what a source said it needs was read from its `PKG-INFO`, which
-    may not say it all. Each installed package's `METADATA` is read as a
-    file here, never by the toolchain's Python, which would run any `.pth`
-    file a locked wheel installed."""
+    may not say it all. Each `METADATA` is read as a file here, never by the
+    toolchain's Python, which would run any `.pth` file a locked wheel
+    installed."""
     installed = {}
     for dist in prefix.glob("lib/python*/site-packages/*.dist-info"):
         text = (dist / "METADATA").read_text(encoding="utf-8", errors="replace")
@@ -207,7 +199,6 @@ def check_needs(prefix: Path, lock: Lock) -> None:
 
 
 def markers(lock: Lock) -> dict[str, str]:
-    """The environment markers of the lock's Python on this machine."""
     version = next(
         each["record"]["version"]
         for each in lock.conda
@@ -230,7 +221,6 @@ def markers(lock: Lock) -> dict[str, str]:
 
 
 MACHINES = {"linux-64": "x86_64", "linux-aarch64": "aarch64"}
-"""`platform_machine` on each platform a lock is for."""
 
 
 HOOKS = """import importlib, os, sys, tarfile, tomllib, zipfile
@@ -258,15 +248,14 @@ for name in filter(None, names.split(".")):
     backend = getattr(backend, name)
 print("built", backend.build_wheel(out))
 """
-"""A PEP 517 front end at its least: the source unpacked, its backend
-imported, and its wheel built into `out`."""
+"""A PEP 517 front end at its least."""
 
 
 def keep(wheel: Path, entry: Path) -> Path:
-    """Put the built `wheel` in the store as `entry`, written whole in a
-    folder of its own and moved into place, never touched after, since uv
-    keys what it has unpacked by the path and change time. A step that
-    built it at the same time loses, and takes the one kept."""
+    """Put the built `wheel` in the store, written whole and moved into
+    place, never touched after, since uv keys what it has unpacked by the
+    path and change time. A step that built it at the same time loses, and
+    takes the one kept."""
     temporary = Path(tempfile.mkdtemp(prefix=f".{entry.name}.", dir=entry.parent))
     try:
         shutil.copyfile(wheel, temporary / wheel.name)

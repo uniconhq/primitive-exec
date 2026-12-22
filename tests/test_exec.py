@@ -1,10 +1,7 @@
 """The program's own logic, in-process.
 
-The tests of its logic run anywhere. The tests that run programs need root
-and isolate, in a privileged container entered through `userns.py`, so exec
-makes its boxes as it does in a step: they are skipped elsewhere, and
-`test_image.py` runs them in the test container `tests/Dockerfile` builds
-on the image. The runs use Python binaries on the image's interpreter.
+The tests that run programs need root and isolate, so they run in the test
+container `tests/Dockerfile` builds on the image.
 """
 
 import errno
@@ -70,7 +67,6 @@ def boxes(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def run(boxes: None, tmp_path: Path) -> Any:
-    """Run the program over a batch of the test program's cases."""
     binary = PROGRAM
 
     def batch(items: list[tuple[str, str]], **options: Any) -> dict[str, Any]:
@@ -123,7 +119,6 @@ def test_the_time_limits_each_given_alone_both_or_neither(
 
 
 def program_ports(form: str) -> dict[str, Any]:
-    """The ports one program of `form` takes."""
     ports: dict[str, Any] = declaration(form)["inputs"]
     return ports["programs"]["inputs"] if form == "programs" else ports
 
@@ -289,7 +284,6 @@ def written(work: Path, **changed: Any) -> list[tuple[str, dict[str, Any]]]:
 
 
 def step_error(work: Path) -> str:
-    """The step's error, run over the job written in `work`."""
     assert stepped(work) == 0
     result = json.loads((work / "outputs.json").read_text())
     assert set(result) == {"schema_version", "error"}
@@ -1539,7 +1533,6 @@ def test_a_manifest_it_cannot_use_is_an_error(
 
 
 def write_outbox(folder: Path, files: dict[str, bytes]) -> Path:
-    """An outbox holding `files`, by name."""
     folder.mkdir(exist_ok=True)
     for name, content in files.items():
         (folder / name).write_bytes(content)

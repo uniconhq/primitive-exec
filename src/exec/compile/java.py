@@ -1,6 +1,5 @@
 """Java and Kotlin: a source's package and top-level types, the class the
-jar runs, the compilers' command lines, and the jar.
-"""
+jar runs, the compilers' command lines, and the jar."""
 
 import re
 import shutil
@@ -21,8 +20,7 @@ from exec.compile.shared import (
 JAVA_NAME = r"[A-Za-z_$][A-Za-z0-9_$]*"
 JAVA_FILE_NAME_LIMIT = 200
 """The longest public class name the source is saved under; a longer one could
-not name a file, so javac is left to refuse it as a compile error.
-"""
+not name a file, so javac is left to refuse it as a compile error."""
 JAVA_PACKAGE = re.compile(
     rf"^[^\S\n]*package\s+({JAVA_NAME}(?:\s*\.\s*{JAVA_NAME})*)\s*;", re.M
 )
@@ -35,14 +33,12 @@ JAVA_TOP_LEVEL = re.compile(
 """A brace, a run of type modifiers with the type it declares if any, or a
 type declared without modifiers."""
 KOTLIN_MAIN = re.compile(r"(?<![A-Za-z0-9_$.])fun\s++main\s*+\(")
-"""A function named `main`: `fun main(`, not a member reached through `.`."""
 KOTLIN_PACKAGE = re.compile(
     rf"^[^\S\n]*package\s+({JAVA_NAME}(?:\s*\.\s*{JAVA_NAME})*)", re.M
 )
 KOTLIN_JVM_NAME = re.compile(r"@file\s*:\s*JvmName\s*\(")
 KOTLIN_JVM_NAMED = re.compile(rf'@file\s*:\s*JvmName\s*\(\s*"({JAVA_NAME})"\s*\)')
-"""A file annotation naming the class of the file's top-level functions:
-found in the code, its comments and literals blanked, and read from the
+"""Found in the code, its comments and literals blanked, and read from the
 text, where its name is."""
 JAR_UNPACKED = 8 * BINARY_LIMIT
 """The most kotlinc's jar may hold unpacked, which exec reads to write the
@@ -53,7 +49,6 @@ OUT_OF_MEMORY = 3
 """The exit code of a JVM that ran out of heap, under
 `-XX:+ExitOnOutOfMemoryError`."""
 JVM_THREADS = "-XX:ActiveProcessorCount=2"
-"""The CPUs a JVM sizes its threads by, whatever the box sees."""
 JAVA_MAIN = re.compile(
     r"(?<![A-Za-z0-9_$])"
     r"((?:(?:public|protected|private|static|final|synchronized|strictfp)\s++)++)"
@@ -63,12 +58,7 @@ JAVA_MAIN = re.compile(
 
 
 def java_holds_main(code: str) -> bool:
-    """Whether Java code, its comments and literals blanked, declares a
-    `static void main(`: `void main (` after a run of method modifiers that
-    includes `static`.
-
-    Each match takes a whole run of modifiers, so no run is read twice.
-    """
+    """Each match takes a whole run of modifiers, so no run is read twice."""
     return any(
         match.group(2) and "static" in match.group(1).split()
         for match in JAVA_MAIN.finditer(code)
@@ -76,12 +66,9 @@ def java_holds_main(code: str) -> bool:
 
 
 def java_declarations(text: str) -> tuple[str, list[tuple[str, bool]]]:
-    """Return a Java source's package and its top-level types.
-
-    Comments and string literals are blanked first, then braces are counted so
-    that only types declared outside every other type are listed, each with
-    whether it is public. Each match takes a whole run of modifiers, so no
-    run is read twice.
+    """A Java source's package and its top-level types, each with whether it
+    is public. Each match takes a whole run of modifiers, so no run is read
+    twice.
     """
     code = code_only(text, "java")
     package_match = JAVA_PACKAGE.search(code)
@@ -100,10 +87,6 @@ def java_declarations(text: str) -> tuple[str, list[tuple[str, bool]]]:
 
 
 def java_main_class(package: str, types: list[tuple[str, bool]]) -> str:
-    """The class the jar runs, with its package: the entry's public top-level
-    type, or else its top-level type named `Main`, or else its first top-level
-    type.
-    """
     public = [name for name, is_public in types if is_public]
     names = [name for name, _ in types]
     if public:
@@ -117,25 +100,19 @@ def java_main_class(package: str, types: list[tuple[str, bool]]) -> str:
 
 def file_name(package: str, types: list[tuple[str, bool]]) -> str:
     """The name the only file of a folder is compiled under: its public
-    top-level type's, as javac requires, or `Main.java` when there is none
-    or its name could not name a file."""
+    top-level type's, as javac requires."""
     public = [name for name, is_public in types if is_public]
     named = public[0] if public and len(public[0]) <= JAVA_FILE_NAME_LIMIT else "Main"
     return f"{named}.java"
 
 
 def kotlin_holds_main(code: str) -> bool:
-    """Whether Kotlin code, its comments and literals blanked, declares a
-    function `main`."""
     return KOTLIN_MAIN.search(code) is not None
 
 
 def kotlin_class(text: str, name: str) -> str:
-    """The class kotlinc compiles the top-level functions of the file
-    `name` holding `text` into, with its package: the one its
-    `@file:JvmName` names, or else the file's name without `.kt`, each
-    character no letter or digit made `_`, a first ASCII letter made
-    capital, and `Kt` after it, as kotlinc names it."""
+    """The class kotlinc compiles the file's top-level functions into, named
+    as kotlinc names it."""
     code = code_only(text, "java")
     package_match = KOTLIN_PACKAGE.search(code)
     package = re.sub(r"\s", "", package_match.group(1)) if package_match else ""
@@ -152,34 +129,26 @@ def kotlin_class(text: str, name: str) -> str:
 
 
 def single_name(path: Path) -> tuple[str, str | None]:
-    """The name the only Java file of a folder is compiled under, and the
-    class the jar runs."""
     package, types = java_declarations(read_text(path))
     return file_name(package, types), java_main_class(package, types)
 
 
 def entry_class(text: str, name: str) -> str:
-    """The class the jar runs, from the entry's text."""
     return java_main_class(*java_declarations(text))
 
 
 def class_path(lock: Lock) -> list[str]:
-    """The class path option naming each locked Maven jar, or none."""
     jars = [f"{JAVA_LIBRARIES}/{jar['file_name']}" for jar in lock.maven]
     return ["-cp", ":".join(jars)] if jars else []
 
 
 def compiler_heap(memory_mb: int) -> str:
-    """A JVM compiler's heap option: half its box's `memory_mb`, the rest
-    left for the JVM's own memory, so a large compile collects garbage
-    rather than being killed at the box's limit."""
+    """Half the box's memory, the rest left for the JVM's own, so a large
+    compile collects garbage rather than being killed at the box's limit."""
     return f"-J-Xmx{memory_mb // 2}m"
 
 
 def command(sources: Sources, classes: str, lock: Lock, memory_mb: int) -> list[str]:
-    """javac's command line, writing every source's classes under `classes`,
-    the locked jars on its class path, its heap within the box's
-    `memory_mb`."""
     return [
         "javac",
         compiler_heap(memory_mb),
@@ -200,9 +169,6 @@ def command(sources: Sources, classes: str, lock: Lock, memory_mb: int) -> list[
 
 
 def kotlin_command(sources: Sources, jar: str, lock: Lock, memory_mb: int) -> list[str]:
-    """kotlinc's command line, writing every source's classes into the jar
-    `jar`, whose manifest names the class with main, the locked jars on its
-    class path, its heap within the box's `memory_mb`."""
     return [
         "kotlinc",
         compiler_heap(memory_mb),
@@ -217,13 +183,10 @@ def kotlin_command(sources: Sources, jar: str, lock: Lock, memory_mb: int) -> li
 
 
 def class_file(main_class: str) -> str:
-    """Where javac writes `main_class`, under its classes folder."""
     return main_class.replace(".", "/") + ".class"
 
 
 def write_jar(files: list[tuple[str, Path]], binary: Path, main_class: str) -> None:
-    """Write the class files, each `(its name in the jar, where it is)`, into
-    a jar that runs `main_class`."""
     manifest = f"Manifest-Version: 1.0\r\nMain-Class: {main_class}\r\n\r\n"
     with zipfile.ZipFile(binary, "w", zipfile.ZIP_DEFLATED) as jar:
         jar.writestr(MANIFEST, manifest)
@@ -232,9 +195,7 @@ def write_jar(files: list[tuple[str, Path]], binary: Path, main_class: str) -> N
 
 
 def packed(out: Path, sources: Sources, target: Path) -> None:
-    """Pack the classes javac wrote under `classes` in the compile box's
-    out folder, `out` as exec reaches it, into a jar that runs the entry's
-    class, refusing a compile that made no such class."""
+    """Pack the classes javac wrote into a jar that runs the entry's class."""
     main_class = sources.main_class or "Main"
     classes = plain_files(out / "classes")
     if class_file(main_class) not in dict(classes):
@@ -244,9 +205,8 @@ def packed(out: Path, sources: Sources, target: Path) -> None:
 
 
 def kotlin_packed(jar: Path, sources: Sources) -> None:
-    """Write the jar kotlinc wrote, taken to `jar`, again with a manifest
-    naming the entry's class, refusing a compile that made no such class:
-    kotlinc names a class itself only when one file holds main."""
+    """Write the jar kotlinc wrote again with a manifest naming the entry's
+    class: kotlinc names a class itself only when one file holds main."""
     main_class = sources.main_class or "MainKt"
     written = jar.with_name(f"{jar.name}.partial")
     with zipfile.ZipFile(jar) as kotlinc:
@@ -269,7 +229,6 @@ def kotlin_packed(jar: Path, sources: Sources) -> None:
 
 
 def jar_main_class(path: Path) -> str | None:
-    """The class the jar at `path` names in its manifest, if any."""
     with zipfile.ZipFile(path) as jar:
         try:
             manifest = jar.read(MANIFEST).decode("utf-8", "replace")

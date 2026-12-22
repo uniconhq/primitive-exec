@@ -38,18 +38,17 @@ from exec.shared import PrimitiveError
 
 DIGEST = re.compile(r"^[0-9a-f]{64}$")
 RETRY_SECONDS = 0.1
-FETCH_SECONDS = 60
-"""How long a piece's fetch waits on each read."""
 """How long a step that found the folder not ready, and another step
 holding its lock, waits before it looks again."""
+FETCH_SECONDS = 60
+"""How long a piece's fetch waits on each read."""
 PREFIX = "/env"
 """The prefix every box sees a toolchain at, written into what is
 installed."""
 ENV = Path(PREFIX)
-"""Where a folder being assembled is reached for its build: a link made in
-exec's own container, so both installers write `/env` into what they
-install and still link from the store, which a bind mount, a mount of its
-own, would turn into copies."""
+"""Where a folder being assembled is reached for its build: a link, so both
+installers write `/env` into what they install and still link from the
+store, which a bind mount would turn into copies."""
 UV = Path("/usr/local/lib/unicon-exec/bin/uv")
 PLATFORMS = {
     "x86_64": "linux-64",
@@ -57,9 +56,7 @@ PLATFORMS = {
     "aarch64": "linux-aarch64",
     "arm64": "linux-aarch64",
 }
-"""The lock's platform for each machine `platform.machine()` names."""
 PIECES = ("conda", "pypi", "sdists", "build", "maven", "npm")
-"""A language's lists of pieces in the lock."""
 WHEEL_NAME = re.compile(r"^[A-Za-z0-9_.+!-]+\.whl$")
 JAR_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.+-]*\.jar$")
 NPM_NAME = r"(?:@[A-Za-z0-9_~-][A-Za-z0-9_.~-]*/)?[A-Za-z0-9_~-][A-Za-z0-9_.~-]*"
@@ -71,7 +68,6 @@ JAVA_FOLDER = PurePosixPath("lib/java")
 """Where a folder holds the locked Maven jars, which every JVM's class path
 names."""
 JAVA_LIBRARIES = f"{PREFIX}/{JAVA_FOLDER}"
-"""Where a box sees the locked Maven jars."""
 NPM_FOLDER = PurePosixPath("lib")
 """What a locked npm package's place in the lock, `node_modules/...`, is
 under in a folder."""
@@ -102,8 +98,7 @@ class Environment:
 @dataclass(frozen=True)
 class Lock:
     """One language's part of the step's environment lock, its shape
-    checked: what the folder is named by, the platform its conda packages
-    are for, each piece's link by its SHA-256, and the packages."""
+    checked. `pieces` maps each piece's SHA-256 to its link."""
 
     fingerprint: str
     platform: str
@@ -154,9 +149,8 @@ them sharing a base but `Exception`."""
 
 @dataclass(frozen=True)
 class LockedSet:
-    """A program's `environment` input: the task's lock file, the set of
-    it the program uses, and where its pieces are fetched from, each by
-    its SHA-256 under `store`."""
+    """A program's `environment` input. Its pieces are fetched by their
+    SHA-256 under `store`."""
 
     lock: Path
     set: str
@@ -164,9 +158,6 @@ class LockedSet:
 
 
 def read_lock(environment: LockedSet, language: str) -> Lock:
-    """The part of the environment's lock for `language`, in its set and
-    for this machine's platform, or a step fault naming what is wrong
-    with it."""
     unreadable = PrimitiveError("the environment lock could not be read")
     try:
         document = json.loads(environment.lock.read_bytes())
@@ -256,11 +247,10 @@ class BuildError(PrimitiveError):
 
 
 class Toolchain:
-    """A language's locked toolchain for the batch: the fingerprint its
-    compiles are keyed by, read from the lock, and its folder, assembled
-    the first time a compile or a run needs it (`assembled`) and held until
-    the batch's `stack` closes. A compile the machine's cache holds, of a
-    program whose box needs no `/env`, never assembles it."""
+    """A language's locked toolchain for the batch, its folder assembled the
+    first time a compile or a run needs it and held until the batch's
+    `stack` closes. A compile the machine's cache holds, of a program whose
+    box needs no `/env`, never assembles it."""
 
     def __init__(self, root: Path, lock: Lock, stack: contextlib.ExitStack) -> None:
         self.root = root
@@ -271,12 +261,10 @@ class Toolchain:
 
     @property
     def fingerprint(self) -> str:
-        """The fingerprint of the locked toolchain."""
         return self.lock.fingerprint
 
     def folder(self) -> Path:
-        """The assembled folder, assembled now if it is not yet. A package
-        that did not build fails every later call too."""
+        """A package that did not build fails every later call too."""
         if self.failed is not None:
             raise self.failed
         if self.environment is None:
@@ -292,11 +280,10 @@ class Toolchain:
 
 @contextlib.contextmanager
 def assembled(root: Path, lock: Lock) -> Iterator[Environment]:
-    """The folder of `lock`'s toolchain, assembled now if the machine's
-    cache has none ready, held under its lock's shared side for the block.
-    A folder is named by the lock's fingerprint and the image's toolchain
-    line together, `envs/<fingerprint>-<toolchain>`, so each exec has
-    folders of its own and none waits on or assembles another's."""
+    """The folder of `lock`'s toolchain, held under its lock's shared side
+    for the block. A folder is named by the lock's fingerprint and the
+    image's toolchain line together, so each exec has folders of its own
+    and none waits on or assembles another's."""
     fingerprint = lock.fingerprint
     if not cache.in_use():
         raise PrimitiveError("the environment needs the machine's /cache folder")
@@ -338,16 +325,10 @@ def assembled(root: Path, lock: Lock) -> Iterator[Environment]:
 
 def construct(root: Path, lock: Lock, folder: Path, tools: str) -> None:
     """Assemble `lock`'s toolchain as `folder`, out of hard links into the
-    machine's store, `/cache/store`, where each package is unpacked once:
-    conda packages by rattler into its cache, `store/conda`, wheels by uv
-    into its own, `store/uv`, from each wheel's copy in `store/wheels`, and
-    Maven jars and npm packages by exec into `store/files`. Each piece
-    the store lacks is fetched from its link into a folder in the step's
-    `root`, removed after.
-    The folder's `ready.json` lists the store entries it links. The
-    store's lock is held shared throughout, since eviction frees an
-    entry no folder lists, and an entry unpacked here is listed nowhere
-    until the folder is whole."""
+    machine's store, `/cache/store`, where each package is unpacked once.
+    The store's lock is held shared throughout, since eviction frees an
+    entry no folder's `ready.json` lists, and an entry unpacked here is
+    listed nowhere until the folder is whole."""
     if not lock.conda:
         raise PrimitiveError("the environment has no locked toolchain")
     try:
@@ -389,10 +370,9 @@ def construct(root: Path, lock: Lock, folder: Path, tools: str) -> None:
 
 
 def build(fetched: Path, lock: Lock, folder: Path, tools: str) -> list[str]:
-    """Install the lock's conda packages, in a child process
-    (`install_apart`), then its wheels and the wheels its sources build to
-    on this machine, into `folder` through `ENV`, a link to it for the
-    build. Return the store entries of the built wheels."""
+    """Install the lock's conda packages, then its wheels and the wheels its
+    sources build to, into `folder` through `ENV`. Return the store entries
+    of the built wheels."""
     from exec.compile.sdist import built_wheels, check_needs
 
     entries: list[str] = []
@@ -415,8 +395,6 @@ def build(fetched: Path, lock: Lock, folder: Path, tools: str) -> list[str]:
 
 @contextlib.contextmanager
 def through_env(folder: Path) -> Iterator[None]:
-    """`ENV` made a link to `folder` for the block, and removed after. Where
-    it cannot be made, the step fails, saying why."""
     try:
         ENV.symlink_to(folder, target_is_directory=True)
     except OSError as error:
@@ -432,11 +410,10 @@ def through_env(folder: Path) -> Iterator[None]:
 
 
 def install_apart(fetched: Path, lock: Lock) -> None:
-    """Install the lock's conda packages at `ENV` in a forked child process,
-    failing here with what it said, and with its cause when that is an
-    `OSError`, which says whether the disk was full. The memory the
-    installer takes is freed as the child exits, before any box starts;
-    exec's own process would keep most of it."""
+    """Install the lock's conda packages at `ENV` in a forked child process:
+    the memory the installer takes is freed as the child exits, before any
+    box starts; exec's own process would keep most of it. Its cause is kept
+    when that is an `OSError`, which says whether the disk was full."""
     reading, writing = os.pipe()
     child = os.fork()
     if child == 0:
@@ -480,14 +457,12 @@ def install_apart(fetched: Path, lock: Lock) -> None:
 def stored_wheels(
     fetched: Path, pieces: dict[str, str], locked: list[dict[str, Any]]
 ) -> list[Path]:
-    """Each wheel of `locked` at its path in the store,
-    `wheels/<sha256>/<file name>`, as uv is always handed it. uv keys a
-    wheel it has unpacked by its file's path and inode change time, so a
-    wheel is written there once, from its verified piece, and never
-    touched after, not even its mode or times, or uv would unpack it
-    again; it is written again only when what is there is not the wheel
-    its name says. It is a copy, not a link of the piece, which would
-    share the piece's inode, whose times are its age for eviction."""
+    """Each wheel of `locked` at its path in the store, as uv is always
+    handed it. uv keys a wheel it has unpacked by its file's path and inode
+    change time, so a wheel is written there once and never touched after,
+    not even its mode or times, or uv would unpack it again. It is a copy,
+    not a link of the piece, which would share the piece's inode, whose
+    times are its age for eviction."""
     wheels = []
     for wheel in locked:
         digest, name = wheel["sha256"], wheel["file_name"]
@@ -506,8 +481,6 @@ def stored_wheels(
 
 
 def fetch(link: str, path: Path) -> Path:
-    """The piece at `link`, in the platform's public package store, written
-    to `path`."""
     try:
         with (
             urllib.request.urlopen(link, timeout=FETCH_SECONDS) as answer,
@@ -522,7 +495,6 @@ def fetch(link: str, path: Path) -> Path:
 
 
 def holds(path: Path, size: int, digest: str) -> bool:
-    """Whether `path` is a plain file of `size` bytes with SHA-256 `digest`."""
     return (
         path.is_file()
         and not path.is_symlink()
@@ -533,13 +505,12 @@ def holds(path: Path, size: int, digest: str) -> bool:
 
 def store_wheel(piece: Path, stored: Path, size: int, digest: str) -> None:
     """Copy the verified wheel `piece` to `stored`, written whole under a
-    name of its own in the entry's folder and linked into place, so a file
-    at `stored` is always whole. The store's lock is only shared, so
-    another step may store the same wheel at once: the first copy linked
-    is kept, and a copy there that is not this wheel is replaced. A step
-    that takes the other's copy in the moment before its writer drops its
-    own name for it may see it changed, and unpack it once more, which
-    costs room only."""
+    name of its own and linked into place, so a file at `stored` is always
+    whole. The store's lock is only shared, so another step may store the
+    same wheel at once: the first copy linked is kept. A step that takes
+    the other's copy in the moment before its writer drops its own name
+    for it may see it changed, and unpack it once more, which costs room
+    only."""
     entry = stored.parent
     entry.mkdir(parents=True, exist_ok=True)
     descriptor, name = tempfile.mkstemp(prefix=f".{stored.name}.", dir=entry)
@@ -558,9 +529,6 @@ def store_wheel(piece: Path, stored: Path, size: int, digest: str) -> None:
 
 
 def install_wheels(prefix: Path, wheels: list[Path]) -> None:
-    """Install `wheels` into the Python at `prefix` with uv, offline, with
-    no dependencies and no configuration read, each file hard-linked from
-    uv's cache in the store."""
     command = [str(UV), "pip", "install", "--offline", "--no-index", "--no-deps"]
     command += ["--no-config", "--no-progress", "--link-mode", "hardlink"]
     command += ["--cache-dir", str(cache.CACHE / "store" / "uv")]
@@ -590,16 +558,12 @@ def install_wheels(prefix: Path, wheels: list[Path]) -> None:
 
 
 def checked(folder: Path, lock: Lock) -> list[str]:
-    """The store entries the assembled `folder` links, by their paths under
-    the store, refusing a folder with a file of its own that neither tool
-    writes itself. A link that cannot be made, as from one filesystem to
-    another, makes both tools copy, rattler without a word, so this is what
-    sees it. A file of the folder's own is one with one link: a conda
-    package's file with the prefix written into it, or marked not to be
-    linked, in `conda-meta/` or rattler's own beside it; and what uv
-    writes, its launchers in `bin/` and its files in each `dist-info`.
-    Two packages that install the same file are refused too, since the
-    one installed last would win and the other's record still claim it."""
+    """The store entries the assembled `folder` links, refusing a folder
+    with a file of its own that neither tool writes itself. A link that
+    cannot be made, as from one filesystem to another, makes both tools
+    copy, rattler without a word, so this is what sees it. Two packages
+    that install the same file are refused too, since the one installed
+    last would win and the other's record still claim it."""
     store = cache.CACHE / "store"
     entries = {f"wheels/{wheel['sha256']}" for wheel in lock.pypi}
     own = {PurePosixPath(name) for name in RATTLER_FILES}
@@ -667,11 +631,10 @@ def checked(folder: Path, lock: Lock) -> list[str]:
 
 
 def seal(folder: Path) -> None:
-    """Make `folder` read-only: each folder in it, and each file of its own,
-    one with one link. A file linked from the store is left as the store
-    has it, since a change to its mode would change it in every folder that
-    links it; a box sees `/env` only through a read-only mount. A link out
-    of the folder is refused."""
+    """Make `folder` read-only. A file linked from the store is left as the
+    store has it, since a change to its mode would change it in every
+    folder that links it; a box sees `/env` only through a read-only
+    mount."""
     for path in folder.rglob("*"):
         if path.is_symlink():
             if not path.resolve().is_relative_to(folder.resolve()):
@@ -687,9 +650,6 @@ def seal(folder: Path) -> None:
 
 
 def marker(fingerprint: str, tools: str) -> dict[str, str]:
-    """What a whole folder's `ready.json` holds besides the store entries it
-    lists: the fingerprint it was assembled for, its prefix, and the
-    toolchain line of the image that assembled it, as its name says."""
     return {"fingerprint": fingerprint, "prefix": PREFIX, "toolchain": tools}
 
 
@@ -726,10 +686,9 @@ async def install_records(
     target: Path,
     platform: str,
 ) -> None:
-    """Install the verified conda `records` at `target` from rattler's cache
-    in the store, `target` written into each, with no link script run. Each
-    record's metadata goes in a folder of its own outside `/work`, since
-    rattler reads it from a file."""
+    """Install the verified conda `records` at `target`, with no link script
+    run. Each record's metadata goes in a folder of its own outside
+    `/work`, since rattler reads it from a file."""
     with tempfile.TemporaryDirectory(prefix="conda-") as work:
         metadata_folder = Path(work)
         prepared = []
@@ -788,12 +747,8 @@ def tool(folder: Path, name: str) -> str:
 
 
 def place_files(fetched: Path, lock: Lock, folder: Path) -> list[str]:
-    """Place the lock's Maven jars in `folder`'s `JAVA_FOLDER`, by their
-    file names, and its npm packages at their places in the lock under
-    `NPM_FOLDER`, each a hard link of its store entry's files, unpacked
-    once into `store/files/<sha256>/`; return those entries. A file placed
-    where a conda package or another placed one has a file already is two
-    packages installing the same file, refused."""
+    """Place the lock's Maven jars and npm packages in `folder`, each a hard
+    link of its store entry's files; return those entries."""
     entries = []
     for jar in lock.maven:
         name = jar["file_name"]
@@ -824,7 +779,6 @@ def place_files(fetched: Path, lock: Lock, folder: Path) -> list[str]:
 
 
 def link_into(stored: Path, target: Path, package: str) -> None:
-    """Hard-link a store entry's file into a folder being assembled."""
     try:
         os.link(stored, target)
     except FileExistsError:
@@ -840,13 +794,10 @@ def stored_file(
     piece: dict[str, Any],
     unpack: Callable[[Path, Path], None],
 ) -> Path:
-    """The store entry of a Maven or npm `piece`, `store/files/<sha256>/`,
-    unpacked by `unpack` from its verified piece into a folder of its own
-    under a hidden name, `.<sha256>.<random>`, which the sweep removes
-    once it is an hour old under the store's lock held exclusive, then
-    renamed into place, so an entry is always whole; one another step
-    renamed first is kept. Its folders and files are read-only, as every
-    folder that links them sees them."""
+    """The store entry of a Maven or npm `piece`, unpacked under a hidden
+    name, which the sweep removes once it is an hour old, then renamed into
+    place, so an entry is always whole; one another step renamed first is
+    kept."""
     digest = piece["sha256"]
     if not DIGEST.fullmatch(digest):
         raise PrimitiveError("the environment names an unsafe file piece")
@@ -877,7 +828,6 @@ def stored_file(
 
 
 def store_jar(source: Path, entry: Path) -> None:
-    """A jar's store entry: a copy of it, `STORED_JAR`."""
     shutil.copyfile(source, entry / STORED_JAR)
 
 
@@ -885,8 +835,7 @@ def store_npm(source: Path, entry: Path) -> None:
     """An npm package's store entry: its tarball unpacked as npm unpacks
     one, its first folder dropped and every entry npm would not write
     passed over: a link, a device or a pipe, and a path that is absolute
-    or climbs out with `..`. A tarball that is not one, or whose files
-    would take more than `NPM_UNPACKED`, is refused."""
+    or climbs out with `..`."""
     total = 0
     try:
         with tarfile.open(source, "r:gz") as archive:

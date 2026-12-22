@@ -1,8 +1,6 @@
 """The image assembling the fixture lock of exec 3's languages into a cache
 of its own, as a machine's cache is: each folder made of hard links into
-the store, offline, file for file what exec 3.0.0 assembled but for what
-uv adds and the Maven jars it placed, and a second folder adding only its
-own files."""
+the store, offline, file for file what exec 3.0.0 assembled."""
 
 import hashlib
 import json
@@ -90,9 +88,6 @@ class Cache:
         volume: str | None = None,
         prepare: Path = ROOT / "tests/prepare_environments.py",
     ) -> None:
-        """Assemble every language of `lock`, its pieces in `archives`, in
-        `image` by the script `prepare`, its toolchain line `line` when one
-        is given."""
         file = self.root / f"lock-{secrets.token_hex(4)}.json"
         file.write_text(json.dumps(lock))
         script = "python3 -I /prepare.py"
@@ -146,8 +141,6 @@ class Cache:
 def store_cache(
     image: str, tmp_path_factory: pytest.TempPathFactory
 ) -> Iterator[Cache]:
-    """The fixture lock's four languages assembled into a cache of their
-    own, offline."""
     cache = Cache(image, tmp_path_factory.mktemp("store"))
     try:
         cache.assemble(cache.lock)
@@ -158,11 +151,9 @@ def store_cache(
 
 @pytest.fixture(scope="module")
 def reference_image(tmp_path_factory: pytest.TempPathFactory) -> str:
-    """exec 3.0.0's image, built from its tag on the base the image under
-    test builds on, for this machine's architecture. A checkout without
-    the tag, as CI's shallow one, fetches that tag alone, as shallow as the
-    checkout; in CI one that still has none fails rather than skip the
-    comparison."""
+    """exec 3.0.0's image, built from its tag. A checkout without the tag,
+    as CI's shallow one, fetches that tag alone; in CI one that still has
+    none fails rather than skip the comparison."""
     if not tagged():
         git = ["git", "-C", str(ROOT)]
         shallow = subprocess.run(
@@ -195,7 +186,6 @@ def reference_image(tmp_path_factory: pytest.TempPathFactory) -> str:
 
 
 def tagged() -> bool:
-    """Whether this checkout has `REFERENCE`'s commit."""
     found = subprocess.run(
         [
             "git",
@@ -230,14 +220,11 @@ def own(path: str) -> bool:
 def test_each_folder_matches_exec_3s_file_for_file_but_for_uvs_additions(
     store_cache: Cache, reference_image: str
 ) -> None:
-    """For the fixture lock, each folder holds what exec 3.0.0 assembled,
-    path for path, each file's bytes, shebangs among them, and executable
-    bit, and each link's target, but for what 6.7 names: uv's launchers in
-    `bin/`, each `dist-info`'s files uv writes, and the conda records; and
-    the Maven jars in `lib/java/`, which exec 3 had no lock to place. The
-    launchers name `/env`'s Python. exec 3.0.0 is given its own lock
-    version, 2, of the same conda packages and wheels, each piece by its
-    path, as exec 3 reads it."""
+    """Each folder holds what exec 3.0.0 assembled, shebangs among them, but
+    for uv's launchers in `bin/`, each `dist-info`'s files uv writes, and
+    the conda records; and the Maven jars in `lib/java/`, which exec 3 had
+    no lock to place. exec 3.0.0 is given its own lock version, 2, of the
+    same conda packages and wheels."""
     languages = languages_of(store_cache.lock)
     reference_lock = {
         "version": 2,
@@ -305,10 +292,8 @@ def test_a_second_lock_sharing_python_adds_only_its_own_files(
     store_cache: Cache, tmp_path: Path
 ) -> None:
     """A lock of the fixture's Python with one more wheel shares every file
-    the first links from the store, inode for inode, numpy's unpacked
-    wheel among them, and adds to the cache only its own files, the new
-    wheel's copy and its one unpacked entry. The same lock under another
-    toolchain line adds its own files alone."""
+    the first links from the store, inode for inode. The same lock under
+    another toolchain line adds its own files alone."""
     python = languages_of(store_cache.lock)["python"]
     archives = tmp_path / "archives"
     archives.mkdir()

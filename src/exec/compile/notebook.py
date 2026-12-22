@@ -1,6 +1,5 @@
 """A notebook's code cells joined into one Python file, refusing a line
-only IPython runs.
-"""
+only IPython runs."""
 
 import io
 import json
@@ -17,9 +16,8 @@ Python runs: there is no IPython when a notebook's program runs."""
 
 
 def joined(sources: Sources, copy: Path) -> Sources:
-    """The sources once the entry, a notebook, is replaced in the copy at
-    `copy` by its code cells, joined into one Python file under the
-    notebook's name, and checked with the folder's Python files."""
+    """The sources once the entry, a notebook, is replaced in the copy by its
+    code cells, and checked with the folder's Python files."""
     notebook = copy / sources.entry
     try:
         code = notebook_code(read_notebook(notebook, sources.entry), sources.entry)
@@ -35,9 +33,6 @@ def joined(sources: Sources, copy: Path) -> Sources:
 
 
 def read_notebook(path: Path, name: str) -> str:
-    """A notebook's text, which JSON has as UTF-8: one that is not, or that
-    is over `BINARY_LIMIT` and so could not make a program, is a compile
-    error, before it is parsed."""
     if path.stat().st_size > BINARY_LIMIT:
         raise CompileError(f"the notebook {name} is larger than 32 MB")
     try:
@@ -51,13 +46,8 @@ def notebook_code(text: str, name: str) -> str:
     line naming its cell, so a traceback's line can be found in the notebook.
     The file's first line says it is UTF-8, as it is written, so a coding
     line in the first cell, now its second line, does not change how
-    Python reads it.
-
-    The notebook is read as nbformat 4 JSON; its markdown and raw cells and
-    every output it holds are passed over. A notebook that is not one, or a
-    code cell with a line IPython alone would run, a magic or a shell
-    command, is a compile error naming the cell, counted from 1 among all its
-    cells as the notebook shows them.
+    Python reads it. A cell is counted from 1 among all its cells as the
+    notebook shows them.
     """
     try:
         document = json.loads(text.removeprefix("﻿"))
@@ -84,9 +74,7 @@ def notebook_code(text: str, name: str) -> str:
 
 
 def cell_source(source: object, name: str, number: int) -> str:
-    """A code cell's text: a string, or a list of strings joined as written,
-    and Unicode throughout: JSON can carry half of a surrogate pair, which
-    no Python file holds."""
+    """JSON can carry half of a surrogate pair, which no Python file holds."""
     if isinstance(source, str):
         text = source
     elif isinstance(source, list) and all(isinstance(line, str) for line in source):
@@ -103,9 +91,7 @@ def cell_source(source: object, name: str, number: int) -> str:
 
 
 def magic_line(code: str) -> str | None:
-    """The first line of a cell that starts a statement with `%` or `!`, as
-    a magic (`%pip`, `%%time`) or a shell command (`!ls`) does, or None.
-
+    """The first line of a cell that starts a statement with `%` or `!`.
     The cell is read as Python tokens, so a `%` that continues an expression
     or sits inside a string is not one. A cell Python cannot read as tokens
     is left to the compile, which says why.

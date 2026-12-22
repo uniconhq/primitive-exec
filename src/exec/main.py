@@ -17,16 +17,12 @@ from exec.shared import SCHEMA_VERSION, PrimitiveError, no_room
 
 
 def main(argv: list[str]) -> int:
-    """Run the step folder `argv[1]` from the job's environment (`step`)."""
     return step(Path(argv[1]).absolute(), os.environ)
 
 
 def step(root: Path, env: Mapping[str, str]) -> int:
-    """Lay out the step folder `root` from the job's environment `env`,
-    then run it. With no run left, write `skipped` and run nothing.
-
-    What keeps the step from starting is its error in `outputs.json`, never
-    in the log, which may be read by anyone who can see the job.
+    """What keeps the step from starting is its error in `outputs.json`,
+    never in the log, which may be read by anyone who can see the job.
     """
     # A step whose job fetched nothing has no folder yet.
     root.mkdir(exist_ok=True)
@@ -46,15 +42,10 @@ def step(root: Path, env: Mapping[str, str]) -> int:
 
 
 def run(root: Path, items: list[Item]) -> int:
-    """Hold the machine's cache to its cap, then run every item and write
-    `outputs.json`: a batch's outputs, or the outputs alone of a step done
-    once.
-
-    Exits 0 whenever `outputs.json` was written, error or not; the harness
-    reads the outcomes and any error from that file. A write the step's
-    disk had no room for, wherever it failed, is the step's error too, and
-    what exec wrote for the runs is removed first, so `outputs.json` has
-    room.
+    """Run every item and write `outputs.json`. Exits 0 whenever it was
+    written, error or not; the harness reads the outcomes and any error
+    from that file. On a full disk, what exec wrote for the runs is removed
+    first, so `outputs.json` has room.
     """
     try:
         if cache.in_use():
@@ -79,10 +70,8 @@ def run(root: Path, items: list[Item]) -> int:
 
 
 def emptied(root: Path) -> None:
-    """Remove what exec wrote under `root` for the runs, every run's output
-    under `out/`, any compile folder left and a partial `outputs.json`, so
-    a disk that had no room has room for `outputs.json`, whose error voids
-    the runs' outputs."""
+    """Remove what exec wrote for the runs, so a full disk has room for
+    `outputs.json`, whose error voids the runs' outputs."""
     found = [*(root / "out").glob("*"), *root.glob("compile-*")]
     for path in [*found, root / "outputs.json.partial"]:
         with contextlib.suppress(OSError):

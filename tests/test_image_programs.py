@@ -1,10 +1,6 @@
 """The image, run on Docker as an interact step container is: privileged, as
-root, through `userns.py` (see `conftest.py`).
-
-Every program is given as its source, which exec compiles before the
-runs. The verdict script of `judgekit/interactive@v1` is run on exec's image
-over the facts interact wrote, the two chained by hand as the forge will
-chain them.
+root, through `userns.py`. The verdict script of `judgekit/interactive@v1` is
+chained to interact by hand, as the forge will chain them.
 """
 
 import json
@@ -146,9 +142,8 @@ def test_the_guessing_game_through_the_image(
 
 
 def test_native_programs_compile_and_play(tmp_path: Path, run_image: RunImage) -> None:
-    """A native judge and entrant, each compiled once for the batch, play
-    the game, and a native judge writing to an entrant that left dies of
-    `SIGPIPE`, after the entrant ended."""
+    """A native judge writing to an entrant that left dies of `SIGPIPE`,
+    after the entrant ended."""
 
     def pair(entrant_case: str, judge_case: str) -> dict[str, Spec]:
         return {
@@ -181,10 +176,10 @@ def test_native_programs_compile_and_play(tmp_path: Path, run_image: RunImage) -
 def test_programs_the_container_cannot_hold_together_are_an_error_of_the_step(
     tmp_path: Path, run_image: RunImage
 ) -> None:
-    """Two programs of 512 MB each, side by side, with their copies and the
-    step's own room, do not fit a step of 1088 MB, the compile box's and the
-    step's own: exec says so before any program runs, rather than leave the
-    step's limit to kill one and be read as its own memory limit."""
+    """Two programs of 512 MB each, with their copies and the step's own
+    room, do not fit a step of 1088 MB: exec says so before any program
+    runs, rather than leave the step's limit to kill one and be read as its
+    own memory limit."""
     played = game("guess", entrant_memory_limit=512, judge_memory_limit=512)
     items: list[TestItem] = [("main-1", played, GAME_LINKS)]
     batch_inputs(tmp_path / "work", items)
@@ -200,8 +195,7 @@ def verdicts(
     script: str,
     facts: list[tuple[str, dict[str, bytes]]],
 ) -> dict[str, Any]:
-    """Run the verdict script on this image's one-program form over each
-    item's facts, the entrant's and the judge's, as the `decide` step of
+    """Run the verdict script over each item's facts as the `decide` step of
     `judgekit/interactive@v1` does, and return its outputs.json."""
     manifest = yaml.safe_load((SIBLING_VERDICT / "program.yaml").read_text())
     work = tmp_path / f"exec-{len(list(tmp_path.glob('exec-*')))}"
@@ -231,14 +225,9 @@ def verdicts(
 def test_interactive_v1_judges_through_both_forms(
     tmp_path: Path, run_image: RunImage
 ) -> None:
-    """interact plays each game, and for each whose judge finished the
-    verdict script, compiled and run by exec given its manifest and the
-    facts, finishes with its verdict and score: the judge's `accepted` or
-    `wrong_answer`, a wrong answer for an entrant that left, and
-    `runtime_error` for an entrant that crashed after the judge accepted.
-    A judge that did not finish, stopped for the entrant's limit, killed by
-    `SIGPIPE`, raising or crashing, gives `judge.values_error`, and the
-    forge stops the run there, so the script never reads it."""
+    """An entrant that crashed after the judge accepted is a `runtime_error`.
+    A judge that did not finish gives `judge.values_error`, and the forge
+    stops the run there, so the script never reads it."""
     folder = Path(os.environ.get("VERDICT_SCRIPT", SIBLING_VERDICT))
     if not (folder / "verdict.py").is_file():
         pytest.skip("no verdict script; set VERDICT_SCRIPT to its folder")
@@ -306,10 +295,8 @@ def test_on_root_docker_the_image_refuses_to_start(
 def test_the_in_process_tests_pass_in_the_test_container(
     image: str, rootless: bool, environment_cache: str
 ) -> None:
-    """`test_interact.py` in the test container built on the image,
-    privileged, as root through `userns.py`, or as it is on a rootless
-    daemon, where every test that runs programs makes its boxes as a step
-    does and none is skipped."""
+    """`test_interact.py` in the test container, where every test that runs
+    programs makes its boxes as a step does and none is skipped."""
     tag = f"{NAME}:test-container"
     build = ["docker", "build", "--quiet", "--tag", tag, "--build-arg"]
     build += [f"IMAGE={image}", "--file", str(ROOT / "tests" / "Dockerfile")]

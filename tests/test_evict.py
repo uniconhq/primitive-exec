@@ -31,7 +31,6 @@ def roomy_disk(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """The cache, laid out."""
     monkeypatch.setattr(cache, "CACHE", tmp_path / "cache")
     monkeypatch.setenv(evict.CAP_VARIABLE, CACHE_CAP_BYTES)
     cache.CACHE.mkdir()

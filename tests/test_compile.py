@@ -1,11 +1,8 @@
 """Compiling a program's source, in-process: reading the folder, the Python
 zip application, the compile box and the machine's cache.
 
-The tests of reading a folder and of the zip application run anywhere. The
-tests that compile need root and isolate, as a step does, so they are
-skipped elsewhere and run in the privileged test container
-(`tests/Dockerfile`), started by `test_image.py`, where
-`UNICON_TESTS_IN_BOXES` makes a skip a failure.
+The tests that compile need root and isolate, so they run in the privileged
+test container, where `UNICON_TESTS_IN_BOXES` makes a skip a failure.
 """
 
 import contextlib
@@ -142,7 +139,6 @@ BROKEN = {
 
 
 def make_folder(root: Path, files: dict[str, str]) -> Path:
-    """Write files by path under a folder and return it."""
     for name, text in files.items():
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -164,7 +160,6 @@ def packed(
 
 
 def run_python(program: Path, stdin: str) -> str:
-    """Run a Python program the way exec does and return what it printed."""
     return subprocess.run(
         [sys.executable, "-I", "-B", str(program)],
         input=stdin,
@@ -501,7 +496,6 @@ def test_entry_path(entry: str, used: str) -> None:
     "entry", ["main.py", "/src/main.py", "src/../src/main.py", "src", "."]
 )
 def test_an_entry_not_in_the_folder_is_a_compile_error(entry: str) -> None:
-    """Only a file of the folder can be the entry."""
     with pytest.raises(shared.CompileError, match="is not a file of the program"):
         prepare.entry_path(entry, ["src/main.py"])
 
@@ -633,7 +627,6 @@ def test_two_items_holding_the_same_path_are_a_compile_error(tmp_path: Path) -> 
 def test_a_folder_that_cannot_be_copied_is_a_compile_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A folder that cannot be copied is the contestant's."""
 
     def failed(*args: object, **kwargs: object) -> None:
         raise OSError(errno.EACCES, "Permission denied")
@@ -651,7 +644,7 @@ def test_a_full_disk_copying_the_folder_or_the_notebook_is_the_steps_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The step's disk is the machine's, so a write it has no room for ends
-    the step, never as the contestant's compile error (#287)."""
+    the step, never as the contestant's compile error."""
 
     def full(*args: object, **kwargs: object) -> None:
         raise OSError(errno.ENOSPC, "No space left on device")
@@ -1179,7 +1172,6 @@ compile environment of its own."""
 
 
 def test_the_log_is_cut_at_its_limit(compile_box: Path, tmp_path: Path) -> None:
-    """A compiler that prints without end leaves a log of bounded size."""
     command = [PYTHON, "-c", "import sys; sys.stdout.write('e' * 300000)"]
     tool = build.run_tool(
         command, compile_box, tmp_path, folder_for("python"), PLAIN, MB
@@ -1192,7 +1184,6 @@ def test_the_log_is_cut_at_its_limit(compile_box: Path, tmp_path: Path) -> None:
 def test_a_compiler_that_runs_too_long_is_stopped(
     compile_box: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Going over the compile time is a failed compile with a note in the log."""
     monkeypatch.setattr(build, "COMPILE_SECONDS", 1)
     command = [
         PYTHON,
@@ -1556,7 +1547,7 @@ def test_a_program_that_cannot_be_written_is_a_compile_error_but_on_a_full_disk(
 ) -> None:
     """The folder is the entrant's, so packing or taking its program failing
     is theirs too, but a write the step's disk has no room for is the
-    step's error (#287)."""
+    step's error."""
     raised = OSError(errno.EFBIG, "File too large")
 
     def failed(*args: object) -> None:
@@ -1594,7 +1585,7 @@ def test_a_full_disk_anywhere_is_written_as_the_steps_error(
 ) -> None:
     """A write the step's disk has no room for, wherever exec makes it,
     ends the step with its error in `outputs.json`, which the harness
-    takes as a `system_error`, rather than crash exec (#287), what exec
+    takes as a `system_error`, rather than crash exec, what exec
     wrote for the runs removed first to make room for it; any other
     failure of exec's own still crashes it."""
     from exec import main as entry

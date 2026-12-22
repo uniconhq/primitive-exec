@@ -1,6 +1,5 @@
 """Evict everything the machine's cache at `/cache` holds, as exec does at
-the start of a step, with the cap at nothing and every store entry old
-enough to free. Run in the image, with `/cache` mounted."""
+the start of a step. Run in the image, with `/cache` mounted."""
 
 import os
 import sys

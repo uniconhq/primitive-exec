@@ -1,7 +1,6 @@
 """Reading the program before any compiler runs: its items' files, put in
-one folder, the entry named or found, and a copy laid out as the compiler
-reads it, as the language's recipe prepares it. Plain Python in exec,
-outside any box, on exec's own copy, under `PREPARE_SECONDS`.
+one folder, and the entry named or found. Plain Python in exec, outside any
+box, on exec's own copy.
 """
 
 import math
@@ -16,7 +15,6 @@ from exec.compile.shared import CompileError, Sources, read_text
 from exec.shared import no_room
 
 FOLDER_LIMIT = 1000
-"""The most files and folders the source folder may hold."""
 NAMES_SHOWN = 10
 PREPARE_SECONDS = 10
 """How long reading and copying the source folder may take, before any
@@ -31,23 +29,9 @@ def prepare(
     entry: str | None,
     deadline: float = math.inf,
 ) -> Sources:
-    """Copy the program's items, files and folders, into the one folder
-    `source` and work out what to compile, stopped as a compile error once
-    `time.monotonic()` passes `deadline`.
-
-    A folder's files keep its layout and a file its own name; two items
-    holding the same path are a compile error. A program of one file is that
-    file, whatever it is called, copied under the name it is compiled as. A
-    larger one is copied with its layout, its sources are its files with the
-    language's extensions, and the entry is
-    the one named, or else the one source, or else, for a language whose
-    recipe tells which source holds main, the one that does (see
-    `holds_main`). For C and C++ a source other than the entry that holds
-    main is left out; for Java the entry gives the class the jar runs. A
-    file where the recipe links something beside the program, as
-    JavaScript's `node_modules`, is refused. A notebook entry is replaced in
-    the copy by its code cells, joined into one Python file under the
-    notebook's name, and checked with the folder's Python files.
+    """Copy the program's items into the one folder `source` and work out
+    what to compile. For C and C++ a source other than the entry that holds
+    main is left out.
 
     Everything here is linear in the size of the folder, so the deadline is
     a backstop, checked between files: a folder that still takes that long
@@ -60,7 +44,6 @@ def prepare(
 
 
 def in_time(deadline: float) -> None:
-    """Stop reading the source folder once `deadline` has passed."""
     if time.monotonic() > deadline:
         raise CompileError(
             f"reading the source folder took longer than {PREPARE_SECONDS} seconds"
@@ -75,8 +58,7 @@ def prepare_folder(
     entry: str | None,
     deadline: float = math.inf,
 ) -> Sources:
-    """Copy the program to `source` and work out what to compile, as
-    `prepare` says, a notebook still as it was written."""
+    """As `prepare`, a notebook still as it was written."""
     own = recipe(language)
     origins = program_files(program, deadline)
     files = sorted(origins)
@@ -119,9 +101,6 @@ def prepare_folder(
 def program_files(
     program: tuple[Path, ...], deadline: float = math.inf
 ) -> dict[str, Path]:
-    """Each file of the program's items by its path in the one folder they
-    are put in: a folder's with its layout (`folder_files`), a file under
-    its own name. Two items holding the same path are a compile error."""
     found: dict[str, Path] = {}
     for item in program:
         if item.is_dir():
@@ -136,12 +115,8 @@ def program_files(
 
 
 def folder_files(folder: Path, deadline: float = math.inf) -> list[str]:
-    """Every regular file under `folder`, as sorted paths relative to it.
-
-    Links are neither followed nor listed. A folder that is empty, holds more
-    than `FOLDER_LIMIT` entries or a name that is not UTF-8 is a compile
-    error.
-    """
+    """Every regular file under `folder`. Links are neither followed nor
+    listed."""
     found: list[str] = []
     entries = 0
     for directory, folders, names in folder.walk():
@@ -170,9 +145,6 @@ def folder_files(folder: Path, deadline: float = math.inf) -> list[str]:
 
 
 def entry_path(entry: str, files: list[str]) -> str:
-    """The entry as a path relative to the program's folder, refusing one
-    that is not a file in it.
-    """
     path = PurePosixPath(entry)
     relative = path.as_posix()
     if path.is_absolute() or ".." in path.parts or relative not in files:
@@ -185,8 +157,6 @@ def find_entry(
 ) -> str:
     """The entry when none was named: the one source, or the one that holds
     main, for a language whose recipe tells.
-
-    Anything else is a compile error that asks for the entry to be named.
     """
     name = own.name
     if not sources:
@@ -221,22 +191,14 @@ def find_entry(
 
 
 def holds_main(path: Path, own: Recipe) -> bool:
-    """Whether a source file looks like a program's start, as its recipe
-    tells: for C and C++ it defines a function `main`, for Java a
-    `static void main`, for Kotlin `fun main(`, for C# a static `Main`, for
-    Rust `fn main(`, for Python a top-level `if __name__ == "__main__":`.
-    Comments and string literals are ignored but for Python."""
     assert own.holds_main is not None
     return own.holds_main(read_text(path))
 
 
 def single_file(path: Path, own: Recipe) -> tuple[str, str | None]:
     """The name the only file of a folder is compiled under, and for Java the
-    class the jar runs.
-
-    Java is named after the public top-level type, as javac requires, or
-    `Main.java` when there is none; the others keep a plain name of the
-    language's own extension and fall back to `main`.
+    class the jar runs. Java is named after the public top-level type, as
+    javac requires.
     """
     if own.named is not None:
         return own.named(path)
@@ -247,11 +209,8 @@ def single_file(path: Path, own: Recipe) -> tuple[str, str | None]:
 
 
 def source_name(source: Path, suffixes: tuple[str, ...]) -> str:
-    """The name the source is compiled under, so the log names the entrant's
-    file: its own, of one of the language's extensions `suffixes`.
-
-    A name that could be read as an option or a path, or is of none of
-    them, falls back to `main` and the first.
+    """The name the source is compiled under: its own, so the log names the
+    entrant's file, unless it could be read as an option or a path.
     """
     name = source.name
     if SAFE_NAME.fullmatch(name) and name.endswith(suffixes):
@@ -260,8 +219,6 @@ def source_name(source: Path, suffixes: tuple[str, ...]) -> str:
 
 
 def copy_file(origin: Path, target: Path) -> None:
-    """Copy one file of the program, a failure being a compile error
-    but for a full disk, the step's error."""
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(origin, target)

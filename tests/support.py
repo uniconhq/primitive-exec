@@ -99,14 +99,12 @@ def env_of(work: Path) -> dict[str, str]:
 
 
 def stepped(work: Path) -> int:
-    """Run exec in this process over `work` and the job written there."""
     from exec.main import step
 
     return step(work, env_of(work))
 
 
 def prepared(work: Path) -> list[Any]:
-    """The items exec reads from the job written in `work`."""
     from exec.prepare import prepare
 
     items = prepare(work, env_of(work))
@@ -205,7 +203,6 @@ def attach(work: Path, runs: list[tuple[str, dict[str, Any]]]) -> None:
 
 
 def store_of(work: Path) -> Path:
-    """The folder of `work`'s package store, made."""
     folder = work / STORE
     folder.mkdir(parents=True, exist_ok=True)
     return folder
@@ -223,7 +220,7 @@ def write_lock(work: Path, platform: str, languages: dict[str, Any]) -> Pointer:
 def declaration(form: str = "one") -> dict[str, Any]:
     """This repo's primitive.yaml, the shared keys with one form's keys on top.
 
-    `form` is `one` or `programs`. Readers that want today's exec read `one`.
+    `form` is `one` or `programs`.
     """
     document: dict[str, Any] = yaml.safe_load((ROOT / "primitive.yaml").read_text())
     forms = document.pop("forms")
@@ -341,12 +338,9 @@ def limits_of(work: Path) -> dict[str, int]:
 
 def step_flags(limits: dict[str, int]) -> list[str]:
     """The docker run flags an exec step container gets: privileged, so exec
-    can make its boxes, with the declared memory and pids limits, one CPU,
-    a `/tmp` mounted `noexec`, `nosuid` and `nodev`, as Docker mounts the
-    harness's, the tests' box users, that memory as the step's, and the
-    network Docker gives it, as a job's step has one. Under root Docker, as
-    on Docker Desktop and a CI machine, exec refuses to start, so the tests
-    start it through `USERNS`.
+    can make its boxes, and the network Docker gives it, as a job's step has
+    one. Under root Docker, as on Docker Desktop and a CI machine, exec
+    refuses to start, so the tests start it through `USERNS`.
     """
     memory = f"{limits['memory_mb']}m"
     return [
@@ -506,7 +500,6 @@ def peeked(work: str) -> list[str]:
 
 
 def by_run(result: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """A batch's outputs keyed by run."""
     return {entry["run"]: entry["outputs"] for entry in result["batch"]}
 
 

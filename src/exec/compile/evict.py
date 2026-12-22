@@ -1,11 +1,6 @@
-"""Hold the machine's cache to its cap, at the start of each step.
-
-The cache holds each program exec compiled, `programs/<key>/`, and each
-environment it assembled, `envs/<fingerprint>-<toolchain>/`, made of hard
-links into `store/`, where each package is unpacked once; an environment's
-`ready.json` lists the store entries it links. A step holds a folder's lock,
-`locks/<kind>-<name>.lock`, while it uses it, and `locks/store.lock` shared
-while it assembles, so eviction skips what is in use.
+"""Hold the machine's cache to its cap, at the start of each step. A step
+holds a folder's lock while it uses it, and the store's lock shared while
+it assembles, so eviction skips what is in use.
 """
 
 import contextlib
@@ -24,11 +19,9 @@ from exec.compile import cache
 from exec.shared import PrimitiveError
 
 CAP_VARIABLE = "UNICON_CACHE_CAP_BYTES"
-"""The machine's own cap in bytes, which its runner sets."""
 DISK_FREE_SHARE = 0.1
-"""The share of the cache's disk eviction keeps free. Other files may fill
-the disk too, so eviction goes on while less than this is free, though the
-cache is within its cap."""
+"""Other files may fill the disk too, so eviction goes on while less than
+this share is free, though the cache is within its cap."""
 STALE_SECONDS = 3600
 """How old something a killed step may have left must be before the sweep
 takes it for left."""
@@ -37,7 +30,6 @@ NAMES = {
     "envs": re.compile(r"[0-9a-f]{64}-[0-9a-f]{64}"),
 }
 UV_ARCHIVES = "uv/archive-v0"
-"""The folder of uv's cache each folder in which is a wheel it unpacked."""
 STORE_ENTRIES = ("conda", UV_ARCHIVES, "wheels", "files")
 """The folders of the store each folder in which is one entry. Everything
 else there is a tool's own bookkeeping, which eviction leaves alone but for
@@ -50,15 +42,12 @@ UNFINISHED = {
     "uv": re.compile(r"\.tmp[A-Za-z0-9]+"),
 }
 """What a step killed while it wrote the store leaves there, by folder:
-exec's entry unpacked under a hidden name, and uv's unpacking folder. exec's
-copy of a wheel, `.<file name>.<random>`, is inside its entry in `wheels/`."""
+exec's entry unpacked under a hidden name, and uv's unpacking folder."""
 
 Evict = Callable[[], int]
-"""Removes a folder or entry, giving back the bytes it freed."""
 
 
 def tidy() -> None:
-    """Lay the cache out, sweep it, and bring it within its cap."""
     for name in ("programs", "envs", "locks"):
         (cache.CACHE / name).mkdir(exist_ok=True)
     sweep()
@@ -74,9 +63,8 @@ def cap() -> int:
 
 def make_room() -> None:
     """Remove the least recently used programs and environments no step
-    holds, with their locks, until the cache fits its cap and the disk has
-    `DISK_FREE_SHARE` free. Store entries no folder lists go first, and an
-    entry goes with the last folder that lists it."""
+    holds, until the cache fits its cap. Store entries no folder lists go
+    first, and an entry goes with the last folder that lists it."""
     limit = cap()
     locks = cache.CACHE / "locks"
     with cache.held(locks / "evict", "eviction", False, True), store_pass() as passing:
@@ -99,8 +87,8 @@ def disk_short() -> bool:
 
 @contextlib.contextmanager
 def store_pass() -> Iterator[bool]:
-    """Whether this call may free store entries: only while it holds
-    `locks/store.lock` exclusive, taken without waiting."""
+    """Whether this call may free store entries: only while it holds the
+    store's lock exclusive, taken without waiting."""
     with contextlib.ExitStack() as stack:
         try:
             lock = cache.CACHE / "locks" / "store.lock"
@@ -112,11 +100,10 @@ def store_pass() -> Iterator[bool]:
 
 
 class Store:
-    """The store's entries as one call of `make_room` finds them: each
-    one's size, counted once however many folders link it, when it came,
-    its folder's ctime, and the environments that list it. An entry is freed
-    only while the store's lock is held, never while a folder lists it, and
-    never younger than `STALE_SECONDS`."""
+    """The store's entries as one call of `make_room` finds them, each one's
+    size counted once however many folders link it. An entry is freed only
+    while the store's lock is held, never while a folder lists it, and never
+    younger than `STALE_SECONDS`."""
 
     def __init__(self, passing: bool) -> None:
         self.root = cache.CACHE / "store"
@@ -145,7 +132,6 @@ class Store:
             self.listing[name].add(folder)
 
     def unlisted(self) -> list[tuple[float, int, Evict]]:
-        """Each entry no folder lists, oldest first."""
         found = [
             (self.came[name], self.sizes[name], functools.partial(self.free, name))
             for name, folders in self.listing.items()
@@ -154,8 +140,6 @@ class Store:
         return sorted(found, key=lambda entry: entry[0])
 
     def kept(self) -> int:
-        """The bytes of the entries no folder lists that this call may not
-        free."""
         return sum(
             self.sizes[name]
             for name, folders in self.listing.items()
@@ -185,9 +169,8 @@ class Store:
         )
 
     def free(self, name: str) -> int:
-        """Remove the entry `name`, giving back its bytes, or 0 when this
-        call may not free it. It is renamed aside first, so no tool takes a
-        half-removed entry for whole."""
+        """Renamed aside first, so no tool takes a half-removed entry for
+        whole."""
         if not self.freeable(name):
             return 0
         size = self.sizes.pop(name)
@@ -237,9 +220,9 @@ def stored(store: Store) -> list[tuple[float, int, Evict]]:
 
 
 def ready_of(folder: Path) -> tuple[float, frozenset[str]]:
-    """When the environment at `folder` was last used, its `ready.json`'s
-    mtime, which exec touches each time it takes the folder, and the store
-    entries it lists; the oldest time and none when it has no `ready.json`."""
+    """When the environment was last used, its `ready.json`'s mtime, which
+    exec touches each time it takes the folder, and the store entries it
+    lists."""
     ready = folder / "ready.json"
     try:
         return ready.stat().st_mtime, frozenset(json.loads(ready.read_bytes())["store"])
@@ -252,15 +235,12 @@ def evict_program(path: Path, size: int) -> int:
 
 
 def evict_environment(path: Path, size: int, store: Store) -> int:
-    """Remove the environment at `path`, and each store entry it held the
-    last listing of."""
     return size + store.release(path) if removed(path) else 0
 
 
 def removed(path: Path) -> bool:
-    """Remove the folder at `path` and its lock unless a step holds it:
-    whether it is gone. It is renamed aside first, so no step takes a
-    half-removed folder for whole."""
+    """Remove the folder at `path` and its lock unless a step holds it. It is
+    renamed aside first, so no step takes a half-removed folder for whole."""
     kind, name = path.parent.name, path.name
     with contextlib.ExitStack() as stack:
         try:
@@ -296,12 +276,8 @@ def folder_size(folder: Path, linked: bool = True) -> int:
 
 
 def sweep() -> None:
-    """Remove what killed steps left: a folder a program was compiled or an
-    environment assembled into, `<name>.<anything>`, once stale and its lock
-    free, and anything else there not under a name of its kind once stale;
-    each store entry being evicted, `<entry>.evicting-<anything>`; what was
-    left half written in the store, once stale, while no step holds the
-    store's lock; and every lock no step holds."""
+    """Remove what killed steps left, once stale, and every lock no step
+    holds."""
     root = cache.CACHE
     now = time.time()
     for kind, named in NAMES.items():
@@ -344,8 +320,8 @@ def sweep() -> None:
 
 
 def unfinished(store: Path) -> Iterator[Path]:
-    """What a killed step left half written in the store (`UNFINISHED`), and
-    exec's copies of wheels in theirs."""
+    """What a killed step left half written in the store, and exec's copies
+    of wheels, `.<file name>.<random>`, inside their entries."""
     for parent, named in UNFINISHED.items():
         folder = store / parent
         if folder.is_dir():

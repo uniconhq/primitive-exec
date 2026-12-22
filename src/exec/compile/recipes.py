@@ -1,8 +1,6 @@
 """Every language exec compiles and runs, one recipe each, in `RECIPES`:
-which files are its sources and which holds main, the compile and the
-program it makes, the format that program is in and the command that runs
-it, the environment and the box limits of both, and what a run's exit says.
-"""
+its sources, the compile, the program's format, the run command, and the
+environment and box limits of both."""
 
 import zipfile
 from collections.abc import Callable, Mapping
@@ -22,19 +20,15 @@ from exec.compile.shared import (
 from exec.shared import PrimitiveError, form, no_room, source_builds
 
 PROCESSES = 128
-"""A box user's processes and threads, compile or run (decision 11 of the
-design: twice the most measured, and at least 128), which isolate counts
-together; each recipe bounds the threads of a runtime that grows them with
-the CPUs it sees."""
+"""A box user's processes and threads, compile or run, which isolate counts
+together: twice the most measured, and at least 128. Each recipe bounds the
+threads of a runtime that grows them with the CPUs it sees."""
 OUT = "/box/out"
 """Where a compiler writes, in the compile box's tmpfs."""
 PROGRAM = "/box/program"
-"""Where a run's box holds its copy of the program."""
 NODE_MODULES = "/env/lib/node_modules"
-"""Where the locked npm packages are, in the lock's tree layout."""
 KOTLIN_LIBRARY = "/env/libexec/kotlin/lib/kotlin-stdlib.jar"
-"""Kotlin's standard library, which a Kotlin program runs with, as the
-locked compiler ships it."""
+"""Kotlin's standard library, as the locked compiler ships it."""
 THREADS = {"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"}
 """One BLAS thread, where it would start one for each CPU the box sees."""
 JAVA = {"JAVA_HOME": "/env/lib/jvm"}
@@ -51,16 +45,15 @@ DOTNET = {
     "DOTNET_NOLOGO": "1",
     "HOME": "/tmp",
 }
-"""What conda's activation of the locked dotnet would set, its folder on
-`PATH`, and every first-run and telemetry step off, with a writable home
-in the box's `/tmp`, or dotnet looks for the network."""
+"""What conda's activation of the locked dotnet would set, with every
+first-run and telemetry step off and a writable home in the box's `/tmp`,
+or dotnet looks for the network."""
 
 
 @dataclass(frozen=True)
 class Compile:
-    """A compile as a recipe sees it: the sources as prepared, exec's copy
-    of them, the compile box's `OUT` as exec reaches it, the locked
-    toolchain, its folder assembled, and the box's memory limit."""
+    """A compile as a recipe sees it: `copy` is exec's copy of the sources,
+    `out` the compile box's `OUT` as exec reaches it."""
 
     sources: Sources
     copy: Path
@@ -72,9 +65,9 @@ class Compile:
 
 @dataclass(frozen=True)
 class Launch:
-    """A run's program as its recipe starts it: the folder of its locked
-    toolchain, or None where the run needs none, what it starts from, read
-    from the program (`Format.start`), and the run's memory limit."""
+    """A run's program as its recipe starts it: `folder` is None where the
+    run needs no toolchain, `start` is read from the program
+    (`Format.start`)."""
 
     folder: Path | None
     start: str | None
@@ -83,10 +76,8 @@ class Launch:
 
 @dataclass(frozen=True)
 class Format:
-    """A format a program is in: what it is called, whether a file is one,
-    what it starts from, whether a box holds it unpacked, a folder at
-    `PROGRAM`, rather than as the one file, and whether that file is run
-    itself."""
+    """A format a program is in: `unpacked` means a box holds it as a folder
+    at `PROGRAM` rather than as the one file."""
 
     name: str
     detect: Callable[[Path], bool]
@@ -97,19 +88,12 @@ class Format:
 
 @dataclass(frozen=True)
 class Recipe:
-    """One language: its name in a log, its sources' extensions, how a
-    source that holds main is told (none where the entry is named or the
-    folder's one source) and how the log names those, and for a one-file
-    folder the name it is compiled under (`named`), else a plain name of
-    its first extension; the compile command (none where nothing runs),
-    the folders made for it under `OUT`, its environment
-    and processes, and how the program is made
-    from what it wrote; links placed beside the program, in exec's copy
-    for the compile and in each run's box; the program's format, the run
-    command, without the entry's arguments, its environment, the memory a
-    box gets beside the run's limit and its processes, isolate options of
-    the language's own, and the exit code its runtime ends with when the
-    program ran out of its memory."""
+    """One language. `holds_main` is None where the entry is named or the
+    folder's one source; `named` gives a one-file folder the name it is
+    compiled under, else a plain name of its first extension; `links` are
+    placed beside the program, in exec's copy for the compile and in each
+    run's box; `out_of_memory` is the exit code its runtime ends with when
+    the program ran out of its memory."""
 
     name: str
     extensions: tuple[str, ...]
@@ -142,13 +126,11 @@ class Recipe:
 
 
 def is_elf(path: Path) -> bool:
-    """Whether `path` is an ELF executable."""
     with path.open("rb") as stream:
         return stream.read(4) == native.ELF_MAGIC
 
 
 def zip_names(path: Path) -> set[str] | None:
-    """The names in the zip archive at `path`, or None for no archive."""
     if not zipfile.is_zipfile(path):
         return None
     with zipfile.ZipFile(path) as archive:
@@ -156,24 +138,21 @@ def zip_names(path: Path) -> set[str] | None:
 
 
 def is_zip_application(path: Path) -> bool:
-    """Whether `path` is a zip application, with a `__main__.py`."""
     return "__main__.py" in (zip_names(path) or set())
 
 
 def is_jar(path: Path) -> bool:
-    """Whether `path` is a jar, with a manifest."""
     return java.MANIFEST in (zip_names(path) or set())
 
 
 def is_folder(path: Path) -> bool:
-    """Whether `path` is a folder program: a zip archive whose comment
-    names one of its files, the one the run starts from."""
+    """A folder program is a zip archive whose comment names the file the
+    run starts from."""
     names = zip_names(path)
     return names is not None and folder_start(path) in names
 
 
 def folder_start(path: Path) -> str:
-    """The file a folder program starts from, which its comment names."""
     with zipfile.ZipFile(path) as archive:
         return archive.comment.decode("utf-8", "replace")
 
@@ -185,16 +164,12 @@ FOLDER = Format("a folder of files", is_folder, folder_start, unpacked=True)
 
 
 def copied_folder(c: Compile, target: Path) -> None:
-    """The program of a language run from its sources: the folder as
-    prepared, starting from the entry."""
     write_folder(
         [(path, c.copy / path) for path in c.sources.files], target, c.sources.entry
     )
 
 
 def taken(c: Compile, target: Path, name: str = "program") -> None:
-    """Take the one file the compiler wrote, `OUT/<name>`, as the
-    program."""
     try:
         copy_plain(c.out / name, target)
     except (OSError, ValueError) as error:
@@ -204,13 +179,12 @@ def taken(c: Compile, target: Path, name: str = "program") -> None:
 
 
 def nothing(c: Compile) -> None:
-    """No compiler runs: the program is the folder, as prepared."""
     return None
 
 
 def every_source(tool_name: str, *options: str) -> Callable[[Compile], list[str]]:
-    """A check that runs `tool_name` with `options` over each source in turn,
-    for a checker that takes one file, stopping at the first that fails."""
+    """For a checker that takes one file: run it over each source in turn,
+    stopping at the first that fails."""
 
     def command(c: Compile) -> list[str]:
         loop = f'for f; do {tool_name} {" ".join(options)} "$f" || exit; done'
@@ -220,27 +194,22 @@ def every_source(tool_name: str, *options: str) -> Callable[[Compile], list[str]
 
 
 def packages(lock: Lock) -> bool:
-    """Whether the lock lists conda packages of the task's own beside the
-    toolchain, which a C or C++ program links."""
+    """Whether the lock lists conda packages of the task's own, which a C or
+    C++ program links."""
     return bool(lock.packages)
 
 
 def native_run(launch: Launch) -> list[str]:
-    """A native program runs as itself."""
     return [PROGRAM]
 
 
 def python_run(launch: Launch) -> list[str]:
-    """A zip application runs on the locked Python, isolated, writing no
-    bytecode."""
     assert launch.folder is not None
     return [tool(launch.folder, "python3"), "-I", "-B", PROGRAM]
 
 
 def jvm_run(launch: Launch, *libraries: str) -> list[str]:
-    """A jar runs on the locked Java, its heap the run's memory limit, its
-    threads bounded, with the locked jars and `libraries` on its class
-    path beside it, from its manifest's main class: `-jar` would take the
+    """Runs the manifest's main class with `-cp`: `-jar` would take the
     manifest's class path alone."""
     assert launch.folder is not None and launch.start is not None
     path = ":".join([PROGRAM, f"{JAVA_LIBRARIES}/*", *libraries])
@@ -260,9 +229,6 @@ def jvm_run(launch: Launch, *libraries: str) -> list[str]:
 
 
 def unpacked_run(name: str, *options: str) -> Callable[[Launch], list[str]]:
-    """A folder program runs with the locked `name` and `options`, from the
-    file it starts from."""
-
     def run(launch: Launch) -> list[str]:
         assert launch.folder is not None and launch.start is not None
         return [tool(launch.folder, name), *options, f"{PROGRAM}/{launch.start}"]
@@ -271,8 +237,6 @@ def unpacked_run(name: str, *options: str) -> Callable[[Launch], list[str]]:
 
 
 def node_run(launch: Launch) -> list[str]:
-    """A JavaScript program runs on the locked Node, its heap the run's
-    memory limit, as Java's is."""
     # V8 collects old garbage only as its heap nears its own limit. With
     # that limit past the box's, a loop dropping 8 MB arrays beside live
     # data of half the memory limit was killed by the box as memory_limit
@@ -283,13 +247,12 @@ def node_run(launch: Launch) -> list[str]:
 
 
 def dotnet_run(launch: Launch) -> list[str]:
-    """A C# program runs on the locked dotnet, from its assembly."""
     assert launch.folder is not None and launch.start is not None
     return [dotnet.host(launch.folder), f"{PROGRAM}/{launch.start}"]
 
 
 def held_jar(c: Compile, target: Path) -> None:
-    """Take the jar kotlinc wrote, with a manifest naming the entry's
+    """Take the jar kotlinc wrote, adding a manifest naming the entry's
     class."""
     taken(c, target, "main.jar")
     try:
@@ -304,7 +267,6 @@ def held_jar(c: Compile, target: Path) -> None:
 
 
 def checked_main(java_text: str) -> bool:
-    """Whether Java code declares a `static void main`."""
     return java.java_holds_main(code_only(java_text, "java"))
 
 
@@ -460,16 +422,14 @@ LANGUAGES = tuple(RECIPES)
 
 
 def recipe(language: str) -> Recipe:
-    """The recipe of `language`, one of `LANGUAGES`."""
     return RECIPES[language]
 
 
 def build_memory_kb(language: str) -> int:
-    """The memory a language's build needs beside exec's own room, its
-    compile box's limit, as `primitive.yaml` gives it: the most of its
-    compile and of its environment's install into an empty cache, each
-    twice what it was measured to take, rounded up to 64 MB and at least
-    128 MB."""
+    """A language's compile box limit, as `primitive.yaml` gives it: the most
+    of its compile and of its environment's install into an empty cache,
+    each twice what it was measured to take, rounded up to 64 MB and at
+    least 128 MB."""
     [rule] = [
         each
         for each in form("build")["limits_from"]["memory_mb"]
@@ -479,23 +439,18 @@ def build_memory_kb(language: str) -> int:
 
 
 def sdist_memory_kb(lock: Lock) -> int:
-    """The memory of the box that builds the lock's sources, as
-    `primitive.yaml` gives it: `c_memory_mb` with a C compiler, else
-    `memory_mb`."""
     builds = source_builds()
     return builds["c_memory_mb" if lock.compiler is not None else "memory_mb"] * 1024
 
 
 def build_room_kb(language: str, lock: Lock) -> int:
-    """The most a source's build takes: its compile, or the build of its
-    lock's packages from their sources."""
     return max(build_memory_kb(language), sdist_memory_kb(lock) if lock.sdists else 0)
 
 
 def start_of(language: str, program: Path) -> str | None:
-    """What `program`, compiled from `language`, starts from, refusing a
-    file not in the language's format: a program the cache gave back that
-    is not one is an error of the step."""
+    """What `program` starts from, refusing a file not in the language's
+    format: a program the cache gave back that is not one is an error of
+    the step."""
     form = RECIPES[language].format
     if not form.detect(program):
         raise PrimitiveError(f"the {language} program is not {form.name}")
@@ -503,8 +458,7 @@ def start_of(language: str, program: Path) -> str | None:
 
 
 def unpack(program: Path, folder: Path, links: Mapping[str, str]) -> None:
-    """Unpack the folder program at `program`, exec's own, into `folder`,
-    readable by the run, with `links` beside its files."""
+    """Unpack the folder program into `folder`, readable by the run."""
     folder.mkdir(mode=0o755)
     with zipfile.ZipFile(program) as archive:
         for member in archive.infolist():
@@ -522,9 +476,8 @@ def unpack(program: Path, folder: Path, links: Mapping[str, str]) -> None:
 
 
 def unpacked_kb(program: Path) -> int:
-    """What the folder program at `program` takes in a box's tmpfs once
-    unpacked, in kilobytes: each file to whole 4 KB pages, and a page for
-    each folder."""
+    """What the folder program takes in a box's tmpfs once unpacked: each
+    file to whole 4 KB pages, and a page for each folder."""
     with zipfile.ZipFile(program) as archive:
         members = archive.infolist()
     folders = {PurePosixPath(member.filename).parent for member in members}

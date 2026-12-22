@@ -1,21 +1,7 @@
 """Laying out a step from the job's environment: the inputs of each run,
-each made an item (`read_item`).
-
-A step job checks out of the task, the submission and the workflow only the
-files its ports name, into `in/task`, `in/submission` and `in/workflow` (a
-build at the save, each workflow it reads into `in/pins/<n>`), and
-downloads each earlier step it reads as `in/art/out-<step path>`. Then it
-runs exec with the grading's runs in `RUNS`, each port's type in `TYPES`
-and its value in `PORT_<port>`, one JSON text: a value as text, read as the
-port's type, or a pointer to a file, an entrant's input, an earlier step's
-output or a value per run. A port that takes several files or folders,
-such as `program`, has one variable per item, `PORT_<port>/<n>` from 0,
-read as a list in that order, even for one item.
-
-A step is done per run, a batch in the task's order, when a port takes a
-value per run or reads a step done per run. The runs the submission gave no
-part for and those an earlier step stopped are left out, and with no run
-left there is nothing to do.
+each made an item. The job passes each port's value in `PORT_<port>`, one
+JSON text; a port that takes several files or folders has one variable per
+item, `PORT_<port>/<n>` from 0, read as a list even for one item.
 """
 
 import functools
@@ -36,7 +22,6 @@ leaves its runs out too."""
 PORT = "PORT_"
 ENVIRONMENT = "environment"
 PACKAGES = "unicon/packages"
-"""The platform's public repository whose large files are the pieces."""
 
 
 class StoppedError(Exception):
@@ -44,8 +29,6 @@ class StoppedError(Exception):
 
 
 def prepare(root: Path, env: Mapping[str, str]) -> list[Item] | None:
-    """The step's items, one per run left, or the one item of a step done
-    once, or none when no run is left."""
     step = Step(root, env)
     if not step.batched():
         try:
@@ -64,8 +47,8 @@ def prepare(root: Path, env: Mapping[str, str]) -> list[Item] | None:
 
 
 def as_text(value: Any) -> str:
-    """A scalar's one spelling as text: a boolean as `true` or `false`, a
-    number as its shortest decimal with no exponent."""
+    """A scalar's one spelling as text: a number as its shortest decimal
+    with no exponent."""
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, int | float):
@@ -77,7 +60,6 @@ def as_text(value: Any) -> str:
 
 
 def typed(text: Any, kind: str, port: str) -> Any:
-    """A value forge passes as text, read as the port's type."""
     if kind == "links":
         if not isinstance(text, list) or not all(
             isinstance(each, str) for each in text
@@ -104,8 +86,6 @@ def typed(text: Any, kind: str, port: str) -> Any:
 
 
 def kind_of(types: dict[str, Any], path: list[str]) -> str:
-    """The type of the port at `path`: a programs port's by each program's
-    own input, a named file's `file`."""
     found = types.get(path[0])
     if isinstance(found, dict):
         found = found.get(path[2]) if len(path) > 2 else None
@@ -115,8 +95,8 @@ def kind_of(types: dict[str, Any], path: list[str]) -> str:
 
 
 def shaped(kind: Any, port: Any) -> Any:
-    """A port as exec reads it: a file or folder port given several items,
-    keyed by their places, as a list."""
+    """A file or folder port given several items, keyed by their places, as
+    a list."""
     if (
         kind in ("file", "folder")
         and isinstance(port, dict)
@@ -128,16 +108,12 @@ def shaped(kind: Any, port: Any) -> Any:
 
 
 def per_run(value: Any) -> bool:
-    """Whether a port's value is a column, one value per run."""
     return isinstance(value, dict) and any(
         isinstance(value.get(key), list) for key in ("task", "value", "part")
     )
 
 
 class Step:
-    """One step job: the step folder, the grading's runs, and each port's
-    type and value."""
-
     def __init__(self, root: Path, env: Mapping[str, str]) -> None:
         self.root = root
         self.env = env
@@ -153,8 +129,6 @@ class Step:
         self.made: dict[tuple[str, str], Path] = {}
 
     def placed(self, folder: str, path: str, kind: str) -> Path:
-        """`path` under `in/<folder>`: a folder for a path ending in `/`, or
-        one that is a folder given to a folder port, else a file."""
         within = self.root / "in" / folder
         found = within / path.removeprefix("/")
         if ".." in found.parts or not found.is_relative_to(within):
@@ -168,8 +142,6 @@ class Step:
 
     @functools.cached_property
     def given(self) -> dict[str, Any]:
-        """The entrant's inputs, as the submission's `submission.json` names
-        them."""
         path = self.root / "in" / "submission" / "submission.json"
         document = json.loads(path.read_text(encoding="utf-8"))
         if document.get("schema_version") != SCHEMA_VERSION:
@@ -178,8 +150,6 @@ class Step:
         return found
 
     def batched(self) -> bool:
-        """Whether the step is done per run: a port takes a column, or reads
-        a step done per run."""
         for _, value in self.ports:
             if per_run(value):
                 return True
@@ -191,9 +161,7 @@ class Step:
 
     def item(self, index: int | None, run: str | None) -> dict[str, Any]:
         """The step's inputs for the run at `index`, none for a step done
-        once, each port as `read_item` reads it: a file or folder as its
-        path, named files by their names, a programs port's programs by
-        theirs. `StoppedError` when an earlier step stopped the run, or the
+        once. `StoppedError` when an earlier step stopped the run, or the
         submission gave no part for it."""
         found: dict[str, Any] = {}
         for path, value in self.ports:
@@ -228,7 +196,6 @@ class Step:
     def leaf(
         self, value: Any, kind: str, path: list[str], index: int | None, run: str | None
     ) -> Any:
-        """One port's value as exec reads it, for the run at `index`."""
         port = "/".join(path)
         if not isinstance(value, dict):
             return typed(value, kind, port)
@@ -249,8 +216,6 @@ class Step:
         raise PrimitiveError(f"the port {port} is given a pointer to nothing")
 
     def at(self, value: Any, index: int | None) -> Any:
-        """A column's value for the run at `index`, or a value for every
-        run."""
         if not isinstance(value, list):
             return value
         if index is None:
@@ -258,8 +223,7 @@ class Step:
         return value[index]
 
     def entrant(self, name: str, part: int | None, kind: str) -> Any:
-        """What the entrant gives `name`, or its part. `StoppedError` for a
-        part the submission did not give."""
+        """`StoppedError` for a part the submission did not give."""
         found = self.given.get(name)
         if part is not None and found is not None:
             found = found.get("parts", {}).get(str(part))
@@ -276,10 +240,9 @@ class Step:
         return self.placed("submission", folder, kind)
 
     def output(self, step: str, name: str, kind: str, run: str | None) -> Any:
-        """An earlier step's output for `run`, a folder output as a folder.
-        `StoppedError` when that step left the run out, or its item did not
-        finish, gave a `values_error` for any program or gave no such
-        output, as forge stops a run."""
+        """An earlier step's output for `run`. `StoppedError` when that step
+        left the run out, or its item did not finish, gave a `values_error`
+        for any program or gave no such output, as forge stops a run."""
         document = self.outputs_of(step)
         if document is None:
             raise StoppedError
@@ -309,7 +272,7 @@ class Step:
 
     def outputs_of(self, step: str) -> Any:
         """The `outputs.json` of the earlier step `step`, none when it left
-        every run out. `PrimitiveError` when it gave nothing, or failed."""
+        every run out."""
         if step not in self.outputs:
             folder = self.root / "in" / "art" / f"out-{step}"
             if (folder / SKIPPED).is_file():
@@ -331,18 +294,15 @@ class Step:
         return self.outputs[step]
 
     def environment(self, value: Any) -> LockedSet:
-        """The environment of one program: the task's lock file and the set
-        it names, whose pieces exec fetches from the platform's package
-        store when its cache lacks one."""
         store = f"{self.env['GITHUB_SERVER_URL']}/{PACKAGES}.git/info/lfs/objects"
         return LockedSet(
             self.placed("task", value["task"], "file"), value["set"], store
         )
 
     def runs_file(self, ids: list[str]) -> Path:
-        """The runs file a value's program reads: the entries of `ids`, in
-        that order, from the runs file of the grading the run scores, which
-        `score.yml`'s fetch uploaded as `out-fetch`."""
+        """The entries of `ids`, in that order, from the runs file of the
+        grading the run scores, which `score.yml`'s fetch uploaded as
+        `out-fetch`."""
         path = self.root / "in" / "art" / "out-fetch" / "runs.json"
         try:
             text = path.read_text(encoding="utf-8")
@@ -357,15 +317,11 @@ class Step:
         return self.make("runs.json", {"runs": [entries[run] for run in ids]})
 
     def empty_folder(self) -> Path:
-        """An empty folder under `in/made/`, made once however many runs
-        read it."""
         path = self.root / "in" / "made" / "empty"
         path.mkdir(parents=True, exist_ok=True)
         return path
 
     def make(self, name: str, document: Any) -> Path:
-        """The file `name` holding `document`, written under `in/made/` once
-        however many runs read it."""
         key = (name, json.dumps(document, ensure_ascii=False))
         if key not in self.made:
             path = self.root / "in" / "made" / str(len(self.made) + 1) / name

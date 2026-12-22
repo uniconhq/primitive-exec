@@ -192,12 +192,10 @@ def make_lock() -> environment.Lock:
 
 
 def store(lock: Path) -> Path:
-    """The package store of the work folder holding `lock`."""
     return lock.parent / "store"
 
 
 def stored(lock: Path, piece: Path) -> Path:
-    """Put `piece` in the package store under its SHA-256, and return it there."""
     digest = hashlib.sha256(piece.read_bytes()).hexdigest()
     store(lock).mkdir(exist_ok=True)
     return Path(shutil.copyfile(piece, store(lock) / digest))
@@ -223,12 +221,10 @@ def assembled(
 def test_a_folder_links_its_files_from_the_store_lists_its_entries_and_is_reused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The folder links each file from the store, and its `ready.json`
-    lists the entries it links; a file of its own is read-only, a linked
-    one keeps the store's mode, and the wheel is handed to uv from its copy
-    in the store, which a second assembly leaves untouched, since uv keys
-    its unpacked copy by the file's inode change time. A second step reuses
-    the folder, its pieces gone."""
+    """A file of its own is read-only, a linked one keeps the store's mode,
+    and the wheel is handed to uv from its copy in the store, which a second
+    assembly leaves untouched, since uv keys its unpacked copy by the file's
+    inode change time."""
     root, lock, wheel, installs = setup_environment(tmp_path, monkeypatch)
     digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
     store = cache.CACHE / "store"
@@ -263,7 +259,6 @@ def test_a_folder_links_its_files_from_the_store_lists_its_entries_and_is_reused
 
 
 def npm_tarball(path: Path, members: list[tuple[tarfile.TarInfo, bytes]]) -> str:
-    """Write an npm tarball of `members` to `path` and return its SHA-256."""
     with tarfile.open(path, "w:gz") as archive:
         for member, content in members:
             member.size = len(content)
@@ -640,7 +635,7 @@ def test_two_toolchain_lines_give_two_folders_and_neither_waits_on_the_other(
 ) -> None:
     """A folder is named by the lock's fingerprint and the toolchain line,
     so an exec of another line assembles a folder of its own while the
-    first's is held or being assembled, and each keeps its own (#572)."""
+    first's is held or being assembled, and each keeps its own."""
     root, lock, _, _ = setup_environment(tmp_path, monkeypatch)
     with assembled(root, lock, "python") as first:
         assert first.folder.name == f"{'a' * 64}-{TOOLS}"

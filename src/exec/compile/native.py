@@ -1,7 +1,5 @@
-"""C, C++ and Rust: whether a source defines `main`, gcc's command line,
-for one statically linked executable or, beside the task's own conda
-packages, one linked against them in `/env`, and rustc's.
-"""
+"""C, C++ and Rust: whether a source defines `main`, and the gcc and rustc
+command lines."""
 
 import json
 import re
@@ -18,12 +16,11 @@ PKG_CONFIG_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.+-]*")
 PKG_CONFIG_FOLDERS = (PurePosixPath("lib/pkgconfig"), PurePosixPath("share/pkgconfig"))
 """Where pkg-config, its prefix `/env`, looks for a package's `.pc` file."""
 LINKED = ["-I/env/include", "-L/env/lib", "-Wl,-rpath,/env/lib"]
-"""What a program linked against the task's conda packages compiles with:
-their headers and libraries in `/env`, which its run then sees too."""
+"""What a program linked against the task's conda packages compiles with;
+its run then sees `/env` too."""
 WITH_FLAGS = 'flags=$(pkg-config --cflags --libs {names}) || exit; exec "$@" $flags'
-"""The shell line that runs the compiler, its arguments the shell's own,
-with pkg-config's flags for `names` after them, split as pkg-config
-prints them."""
+"""The shell line that runs the compiler with pkg-config's flags after its
+arguments, split as pkg-config prints them."""
 
 C_MAIN_NAME = re.compile(r"(?<![\w.:>])main\s*+\(")
 C_STOP = re.compile(r"[;{}]")
@@ -36,12 +33,8 @@ and that `)` from the `{` of its body, for the file to count as defining main.""
 def c_holds_main(code: str) -> bool:
     """Whether C or C++ code, its comments and literals blanked, defines `main`.
 
-    That is `main(` not after a name, `.`, `::` or `->`, then within
-    `C_PARAMETERS_LIMIT` characters a `)` with no `;`, `{` or `}` before it,
-    then within `C_AFTER_PARAMETERS_LIMIT` characters, none of them `;`, a
-    brace or a parenthesis, the `{` of a body. Each `main(` is checked against
-    the first `;` or brace after it, found once for every `main(` before it,
-    so the code is read in one pass.
+    Each `main(` is checked against the first `;` or brace after it, found
+    once for every `main(` before it, so the code is read in one pass.
     """
     stop = closing = -1
     for match in C_MAIN_NAME.finditer(code):
@@ -66,12 +59,10 @@ def c_holds_main(code: str) -> bool:
 def command(
     sources: Sources, language: str, binary: str, folder: Path, lock: Lock
 ) -> list[str]:
-    """gcc's command line for C (`c`) or C++ (`cpp`), writing one executable
-    to `binary`: the entry first, then the program's other sources, run in
-    the folder they are in. It is linked statically, but where the lock
-    lists conda packages of the task's own (`Lock.packages`): then it is
-    linked against them in `/env`, with the flags pkg-config gives for
-    each `.pc` file they install, read in the box, header-only ones too."""
+    """gcc's command line for C or C++. It is linked statically, but where
+    the lock lists conda packages of the task's own: then it is linked
+    against them in `/env`, with the flags pkg-config gives for each `.pc`
+    file they install, read in the box, header-only ones too."""
     others = [path for path in sources.sources if path != sources.entry]
     if language == "c":
         compiler = [tool(folder, "gcc"), "-x", "c", "-std=gnu17"]
@@ -101,9 +92,8 @@ def command(
 
 
 def pkg_config_names(folder: Path, packages: list[str]) -> list[str]:
-    """The pkg-config names of the `.pc` files the conda `packages`, by
-    name, install in the assembled `folder`, from each one's record in
-    its `conda-meta/`, in order."""
+    """The pkg-config names of the `.pc` files the conda `packages` install,
+    from each one's record in its `conda-meta/`."""
     names = set()
     for record in sorted((folder / "conda-meta").glob("*.json")):
         document = json.loads(record.read_text(encoding="utf-8"))
@@ -117,15 +107,12 @@ def pkg_config_names(folder: Path, packages: list[str]) -> list[str]:
 
 
 def rust_holds_main(code: str) -> bool:
-    """Whether Rust code, its comments and literals blanked, defines a
-    function `main`."""
     return RUST_MAIN.search(code) is not None
 
 
 def rust_command(sources: Sources, binary: str, folder: Path, lock: Lock) -> list[str]:
-    """rustc's command line, writing one executable to `binary` from the
-    entry, the crate's root, which names its other files as modules, in
-    the edition `lock` names."""
+    """rustc's command line, from the entry, the crate's root, which names
+    its other files as modules."""
     assert lock.edition is not None  # read_lock gives Rust's lock its edition
     return [
         tool(folder, "rustc"),

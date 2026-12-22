@@ -1,13 +1,7 @@
-"""Compiling one source into a program exec runs: prepared in exec, looked
-up in the machine's cache, and otherwise compiled in an isolate box of its
-own, then stored.
-
-The compile box is box `COMPILE_BOX`, made fresh for each compile before
-any run's box, with the compile's limits. It sees the prepared copy of the
-source at `/source`, bound read-only, and writes the program, or Java's
-classes, to `/box/out`, on its tmpfs. exec reads back only plain files,
-never through a link, since the compiler ran on the entrant's source as the
-box's user, who owns everything in the box while it runs.
+"""Compiling one source into a program exec runs: looked up in the machine's
+cache, and otherwise compiled in an isolate box of its own, then stored.
+exec reads back only plain files, never through a link, since the box's
+user owns everything in the box while the compiler runs.
 """
 
 import errno
@@ -46,7 +40,6 @@ from exec.shared import RUN_PATH, PrimitiveError, no_room
 
 COMPILE_BOX = 0
 COMPILE_SECONDS = 30
-"""The CPU and wall-clock seconds the compiler may take."""
 COMPILE_BOX_KB = 2 * BINARY_LIMIT // 1024
 """The compile box's tmpfs: the program at its cap, and as much again for
 the compiler's own files, its objects and Java's classes."""
@@ -55,9 +48,8 @@ SOURCE = "/source"
 
 @dataclass(frozen=True)
 class Tool:
-    """The result of running one compiler: its exit code and its log.
-
-    The exit code is None when the compiler was stopped for a limit.
+    """The result of running one compiler. The exit code is None when the
+    compiler was stopped for a limit.
     """
 
     returncode: int | None
@@ -65,16 +57,14 @@ class Tool:
 
     @property
     def ok(self) -> bool:
-        """Whether the compiler finished and exited 0."""
         return self.returncode == 0
 
 
 @dataclass(frozen=True)
 class Built:
-    """A compile: its log, the program, when the source compiled, and
-    whether it may be cached: not a compile stopped at a limit, which a
-    busy machine can reach where another would not. A build with no
-    program is `ready` when its packages are."""
+    """A compile. `lasting` is false for a compile stopped at a limit, which
+    a busy machine can reach where another would not, so it is not cached.
+    A build with no program is `ready` when its packages are."""
 
     log: str
     program: Path | None
@@ -83,16 +73,12 @@ class Built:
 
     @property
     def outcome(self) -> str:
-        """`finished` when the source compiled or the packages are ready,
-        else `compile_error`."""
         return "finished" if self.program is not None or self.ready else "compile_error"
 
 
 def check_room(memory_kb: int, compile_kb: int) -> None:
-    """Refuse the batch, before anything compiles, when the step's memory,
-    `memory_kb`, or the container's, holds no compile box of `compile_kb`,
-    the most any of its languages' compiles takes, beside
-    `room_kb`."""
+    """Refuse the batch, before anything compiles, when the step's memory
+    holds no compile box of `compile_kb` beside `room_kb`."""
     held_kb = held_memory_kb(memory_kb)
     if compile_kb + room_kb() > held_kb:
         raise PrimitiveError(
@@ -111,15 +97,8 @@ def build(
     toolchain: Toolchain,
 ) -> Built:
     """Compile `program`, its items' files and folders put in one folder,
-    for `language`, starting from `entry`, into `work/program`, `work` a new
-    folder of exec's own, with the locked `toolchain`.
-
-    The program is prepared first (`prepare`), into `work/source`, then the
-    machine's cache is asked for the compile, under the compile's key, which
-    holds the toolchain's fingerprint and the packages the task asked for,
-    and holding its lock, and on a miss the toolchain is assembled and it
-    is compiled in a box and stored. A step without the cache compiles
-    every time.
+    into `work/program`. A step without the machine's cache compiles every
+    time.
     """
     work.mkdir()
     copy, made = work / "source", work / "program"
@@ -155,8 +134,7 @@ def build(
 
 def make_ready(toolchain: Toolchain) -> Built:
     """Assemble `toolchain` with no program, as a save does to check that
-    its packages build on the machine; a package that does not is the
-    build's error, with what its build printed as the log."""
+    its packages build on the machine."""
     try:
         toolchain.folder()
     except BuildError as error:
@@ -171,11 +149,8 @@ def compile_sources(
     work: Path,
     toolchain: Toolchain,
 ) -> Built:
-    """Compile the prepared copy at `copy` in a fresh compile box into
-    `work/program`, by the language's recipe, with the locked `toolchain`,
-    assembled now, at `/env`. A recipe with no compile runs nothing, and
-    its program is made from the copy. A locked package that does not build
-    is the step's error, never the program's."""
+    """Compile the prepared copy at `copy` in a fresh compile box. A locked
+    package that does not build is the step's error, never the program's."""
     started = time.monotonic()
     program = work / "program"
     own = recipe(language)
@@ -216,19 +191,15 @@ def compile_sources(
 
 
 def installed(name: str, environment: Path) -> str:
-    """Find a locked tool without following a link outside its folder; a
-    command the recipe gave by its full path, as a shell, is the image's
-    own, or already found."""
+    """A command the recipe gave by its full path, as a shell, is the
+    image's own, or already found."""
     return name if name.startswith("/") else tool(environment, Path(name).name)
 
 
 def take_program(tool: Tool, own: Recipe, this: Compile, program: Path) -> Tool:
-    """Make the program from what the compiler wrote under `this.out`, the
-    box's `OUT`, or from exec's own copy, by the recipe, and return the
-    compile's result: `tool`, or a failure when there is no program or it
-    is over `BINARY_LIMIT`. A program exec writes fails to be written as
-    one over the limit does, as compile's did, since the folder is the
-    entrant's; a full disk is the step's error."""
+    """Make the program from what the compiler wrote, by the recipe. A
+    program exec fails to write is one over the limit, since the folder is
+    the entrant's; a full disk is the step's error."""
     if not plain_folder(this.out):
         return Tool(1, tool.log + "the compiler's folder is not a folder\n")
     try:
@@ -253,20 +224,9 @@ def run_tool(
     own: Recipe,
     memory_kb: int,
 ) -> Tool:
-    """Run a compiler in the compile box, already made, with the assembled
-    toolchain folder `environment` at `/env` and the prepared copy at
-    `copy` bound read-only at `SOURCE`, its working directory, and return
-    its exit code and its log.
-
-    isolate holds the compile's limits: `COMPILE_SECONDS` of CPU and of
-    wall-clock time, `memory_kb`, the language's build memory, in the
-    box's cgroup, the recipe's processes, and files of at most
-    `BINARY_LIMIT` bytes. Standard output and error are read together and
-    kept up to `LOG_LIMIT` bytes;
-    the rest is read and counted, so the compiler never waits on a full
-    pipe. The environment holds `PATH`, `HOME` and `TMPDIR`, both the
-    box's `/tmp`, and `LANG=C.UTF-8`, then the recipe's compile
-    environment; the box binds what the recipe's own options bind.
+    """Run a compiler in the compile box. Its log is kept up to `LOG_LIMIT`
+    bytes; the rest is read and counted, so the compiler never waits on a
+    full pipe.
     """
     meta, errors = work / "meta", work / "errors"
     limits = Limits(COMPILE_SECONDS, COMPILE_SECONDS, memory_kb, own.processes)
@@ -325,8 +285,6 @@ def run_tool(
 
 
 def drain(source: int) -> tuple[bytes, int]:
-    """Read `source` to its end, keeping the first `LOG_LIMIT` bytes, and
-    return them and how many more it gave."""
     kept = bytearray()
     dropped = 0
     while chunk := os.read(source, 1 << 16):

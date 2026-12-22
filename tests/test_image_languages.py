@@ -1,6 +1,5 @@
 """Each language exec 4 added, and a package of each source, run in the
-image as a step runs them: compiled once in exec's compile box, from its
-fixture lock's toolchain, then run in boxes.
+image as a step runs them.
 
 Each language's program reads a mode from standard input: `double`
 prints twice the number after it, `wrong` one less, the answer a checker
@@ -180,8 +179,6 @@ def run_batch(
     memory_limit: float = 128,
     entry: str | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """Run one batch of `source` in `language`, starting from `entry`, under
-    the container limits the harness gives it."""
     runs = batch_ports(
         work, source, items, cpu_time_limit, memory_limit, language=language
     )
@@ -196,10 +193,6 @@ def run_batch(
 def test_each_new_language_compiles_runs_and_reaches_every_limit(
     tmp_path: Path, run_image: RunImage, language: str
 ) -> None:
-    """A program of each language exec 4 added compiles once and runs on its
-    locked toolchain: a right answer and a wrong one both run to the end,
-    their output kept for the checker, and a run over its time, over its
-    memory and one that crashes each end as such."""
     name, source, _ = LANGUAGES[language]
     work = tmp_path / "work"
     outputs = run_batch(run_image, work, {name: source}, language, ITEMS)

@@ -5,13 +5,11 @@
 
 exec refuses to start where `/proc/self/uid_map` is the identity, as it is
 in a privileged container under root Docker, the only Docker that Docker
-Desktop and a CI machine have. Under rootless Docker, the shape exec is
-built for, a step's root is a user namespace's: uid 0 maps to the daemon's
-user and the rest to its 65,536 subordinate IDs. This gives the tests a map
-that is not the identity and holds every box user, so exec's own checks run
-as they would there. It is not that shape: root here is still the machine's
-root, so the tests show what isolate and exec do, not what an escape from
-them would reach. Run it as root in a privileged container.
+Desktop and a CI machine have. This gives the tests a map that is not the
+identity, so exec's own checks run as they would under rootless Docker.
+Root here is still the machine's root, so the tests show what isolate and
+exec do, not what an escape from them would reach. Run it as root in a
+privileged container.
 """
 
 import os

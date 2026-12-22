@@ -1,9 +1,6 @@
-"""The image as a grading job's container, the one every job runs in: it
-has what the job's own steps need, runs as root, has git write a link in
-a checkout as a plain file, smudges a workflow's large files as the job
-does, and runs a step job's exec step, seal and upload as forge writes them
-(fixtures/jobs/), each its own process in the one container, as the
-runner runs them.
+"""The image as a grading job's container: it has what the job's own steps
+need, and runs a step job's exec step, seal and upload as forge writes them
+(fixtures/jobs/), each its own process in the one container.
 """
 
 import json
@@ -73,9 +70,7 @@ def test_a_step_job_lays_out_its_step_from_its_environment_and_runs_it(
     tmp_path: Path, image: str, rootless: bool, environment_cache: str
 ) -> None:
     """The classic task's `solution` job as the runner runs it, each step a
-    `docker exec` in the job's container: exec, given the job's variables,
-    lays out its step and runs it, then the seal passes what it wrote and
-    node, as the upload runs, reads it."""
+    `docker exec` in the job's container."""
     lock = json.loads((Path(__file__).parent / "fixtures/environment.lock").read_text())
     platforms = {
         name: {"python": entry["python"]}
@@ -130,7 +125,6 @@ def test_a_step_job_lays_out_its_step_from_its_environment_and_runs_it(
         ).strip()
 
         def step(*command: str, env: dict[str, str] | None = None) -> str:
-            """One step of the job, its own process in the container."""
             given = (
                 option
                 for each in (env or {}).items()

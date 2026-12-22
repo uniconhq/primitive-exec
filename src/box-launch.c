@@ -6,32 +6,24 @@
  *     box-launch <program> [arguments...]
  *     box-launch --self-test
  *
- * First it adds a seccomp filter of ours to isolate's, refusing with
- * ENOSYS the calls that reach kernel objects no box has its own of:
- * add_key, request_key and keyctl, since the keyrings are per user, not
- * per box, and a key one box adds is listed in /proc/keys for the next box
- * of its user; and inotify_init, inotify_init1 and fanotify_init, since a
- * watch on a file boxes share sees another grading open it. isolate's own filter refuses keyctl, flock and F_NOTIFY, and its
- * configuration can only turn its rules off, never add one.
+ * It adds a seccomp filter of ours to isolate's, refusing with ENOSYS the
+ * calls that reach kernel objects no box has its own of: the keyring calls,
+ * since the keyrings are per user, not per box, and a key one box adds is
+ * listed in /proc/keys for the next box of its user; and inotify and
+ * fanotify, since a watch on a file boxes share sees another grading open
+ * it. isolate's configuration can only turn its rules off, never add one.
  *
- * The filter allows every other call. It covers the native calls and, on
- * x86_64, the 32-bit x86 ones, as isolate's does; a call of any other
- * architecture kills the process. no_new_privs is set first, which a
- * filter needs and isolate has set already. A filter cannot be taken off,
- * and every process the program starts has it.
+ * On x86_64 the filter covers the 32-bit x86 calls too, as isolate's does;
+ * a call of any other architecture kills the process.
  *
  * The capability bounding set stays as isolate leaves it: dropping from it
  * needs CAP_SETPCAP, which the box's user has not, and under no_new_privs
  * no capability can be gained anyway.
  *
- * When it cannot set the filter up, or the program cannot start, it says
- * so on standard error and exits 127, as isolate does when a program
- * cannot start. A run's box sends its standard error nowhere, so no one
- * reads that, and the run ends `crashed`. So exec
- * starts `box-launch --self-test` once in a box when a step
- * starts: it sets the filter up, checks that inotify_init1 is refused
- * with ENOSYS, and exits 0, or says what failed and exits 127, which
- * fails the step before any program runs.
+ * On failure it exits 127, as isolate does when a program cannot start. A
+ * run's box sends its standard error nowhere, so exec runs
+ * `box-launch --self-test` once when a step starts, which fails the step
+ * before any program runs.
  */
 #include <errno.h>
 #include <seccomp.h>

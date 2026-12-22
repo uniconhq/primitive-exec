@@ -16,11 +16,9 @@ a package of a source of its own."""
 FIXTURES = sorted(FIXTURE.parent.glob("*.lock"))
 """Every fixture lock: `FIXTURE`, and one for each language exec 4 added."""
 SOURCES = ("conda", "pypi", "sdists", "build", "maven", "npm")
-"""A language lock's lists of pieces."""
 
 
 def pieces(entry: dict[str, Any]) -> list[dict[str, Any]]:
-    """Every piece of one language's lock."""
     return [piece for source in SOURCES for piece in entry.get(source, [])]
 
 

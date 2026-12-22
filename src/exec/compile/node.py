@@ -1,7 +1,5 @@
-"""Node and TypeScript: how Node ends when its heap is full, tsc's
-command line, and the folder program of the JavaScript it emits beside the
-folder's other files.
-"""
+"""Node and TypeScript: how Node ends when its heap is full, tsc's command
+line, and the folder program of the JavaScript it emits."""
 
 import signal
 from pathlib import Path, PurePosixPath
@@ -16,18 +14,15 @@ from exec.compile.shared import (
 )
 
 OUT_OF_MEMORY = -signal.SIGABRT
-"""How a Node run whose heap reached its limit ends, as a run's return
-code: V8 aborts it, as `process.abort()` alone would otherwise."""
+"""How a Node run whose heap reached its limit ends: V8 aborts it, as
+`process.abort()` alone would otherwise."""
 EMITTED = "js"
-"""Where tsc writes, under the compile box's out folder."""
 EMITTED_SUFFIXES = {".ts": ".js", ".mts": ".mjs", ".cts": ".cjs"}
-"""What each TypeScript file's JavaScript is named, as tsc names it."""
 
 
 def types(lock: Lock) -> list[str]:
-    """The type packages the lock places at the top of `node_modules`,
-    `@types/<name>`, by the name tsc's `--types` takes: tsc 6 reads none
-    it is not named."""
+    """The type packages the lock places at the top of `node_modules`, by the
+    name tsc's `--types` takes: tsc 6 reads none it is not named."""
     found = []
     for package in lock.npm:
         parts = package["path"].split("/")
@@ -37,9 +32,6 @@ def types(lock: Lock) -> list[str]:
 
 
 def tsc_command(sources: Sources, out: str, lock: Lock) -> list[str]:
-    """tsc's command line, emitting each source's JavaScript under `out`
-    in the folder's own layout, as Node's own modules resolve, with the
-    locked type packages."""
     named = types(lock)
     return [
         "tsc",
@@ -57,16 +49,13 @@ def tsc_command(sources: Sources, out: str, lock: Lock) -> list[str]:
 
 
 def emitted_name(path: str) -> str:
-    """The JavaScript file tsc emits for the TypeScript file `path`."""
     pure = PurePosixPath(path)
     return pure.with_suffix(EMITTED_SUFFIXES[pure.suffix]).as_posix()
 
 
 def emitted(out: Path, copy: Path, sources: Sources, target: Path) -> None:
-    """The folder program of a TypeScript compile: the JavaScript tsc wrote
-    under `out`'s `EMITTED`, and the folder's files that are not
-    TypeScript, as prepared in `copy`, starting from the entry's
-    JavaScript."""
+    """The folder program of a TypeScript compile: the JavaScript tsc wrote,
+    and the folder's files that are not TypeScript."""
     files = dict(plain_files(out / EMITTED))
     start = emitted_name(sources.entry)
     if start not in files:
