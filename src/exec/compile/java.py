@@ -98,7 +98,7 @@ def java_main_class(package: str, types: list[tuple[str, bool]]) -> str:
     return f"{package}.{main_class}" if package else main_class
 
 
-def file_name(package: str, types: list[tuple[str, bool]]) -> str:
+def file_name(types: list[tuple[str, bool]]) -> str:
     """The name the only file of a folder is compiled under: its public
     top-level type's, as javac requires."""
     public = [name for name, is_public in types if is_public]
@@ -130,10 +130,10 @@ def kotlin_class(text: str, name: str) -> str:
 
 def single_name(path: Path) -> tuple[str, str | None]:
     package, types = java_declarations(read_text(path))
-    return file_name(package, types), java_main_class(package, types)
+    return file_name(types), java_main_class(package, types)
 
 
-def entry_class(text: str, name: str) -> str:
+def entry_class(text: str, _name: str) -> str:
     return java_main_class(*java_declarations(text))
 
 

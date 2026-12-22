@@ -178,7 +178,7 @@ def taken(c: Compile, target: Path, name: str = "program") -> None:
         raise CompileError("the compiler wrote no program") from None
 
 
-def nothing(c: Compile) -> None:
+def nothing(_: Compile) -> None:
     return None
 
 
@@ -199,7 +199,7 @@ def packages(lock: Lock) -> bool:
     return bool(lock.packages)
 
 
-def native_run(launch: Launch) -> list[str]:
+def native_run(_: Launch) -> list[str]:
     return [PROGRAM]
 
 

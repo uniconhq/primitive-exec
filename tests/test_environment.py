@@ -405,7 +405,7 @@ def stored_together(
         try:
             fetched = Path(tempfile.mkdtemp(dir=root))
             found.append(environment.stored_wheels(fetched, lock.pieces, lock.pypi))
-        except Exception as error:
+        except (OSError, PrimitiveError) as error:
             found.append(error)
 
     threads = [threading.Thread(target=store) for _ in range(2)]

@@ -431,6 +431,7 @@ def install_apart(fetched: Path, lock: Lock) -> None:
                     cause = error.__cause__
                     kept = cause if isinstance(cause, OSError) else None
                     pickle.dump((str(error), kept), said)
+                    raise
             ended = 0
         finally:
             os._exit(ended)
@@ -444,14 +445,14 @@ def install_apart(fetched: Path, lock: Lock) -> None:
             "the locked conda environment could not be installed: its "
             f"installer was killed by signal {-code}"
         )
+    if told:
+        message, cause = pickle.loads(told)
+        raise PrimitiveError(message) from cause
     if code != 0:
         raise PrimitiveError(
             "the locked conda environment could not be installed: its "
             f"installer exited with code {code}"
         )
-    if told:
-        message, cause = pickle.loads(told)
-        raise PrimitiveError(message) from cause
 
 
 def stored_wheels(

@@ -28,7 +28,7 @@ def step(root: Path, env: Mapping[str, str]) -> int:
     root.mkdir(exist_ok=True)
     try:
         items = prepare(root, env)
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 a job's malformed input fails here in any way
         reason = str(error) if isinstance(error, PrimitiveError) else repr(error)
         write_json(
             root / "outputs.json", {"schema_version": SCHEMA_VERSION, "error": reason}

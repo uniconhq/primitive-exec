@@ -340,7 +340,7 @@ def quietly(cleanup: Callable[[], None]) -> None:
     no later run."""
     try:
         cleanup()
-    except Exception as error:
+    except (OSError, PrimitiveError) as error:
         print(f"exec: cleaning up after the error failed too: {error}", file=sys.stderr)
 
 

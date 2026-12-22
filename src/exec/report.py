@@ -168,10 +168,9 @@ def value_number(name: str, content: bytes, port: Declared) -> int | float:
         raise ValuesError(f"its {name} is {shown_bytes(text)}, not a decimal number")
     try:
         value = Decimal(text.decode("ascii"))
-        finite = math.isfinite(float(value))
     except ArithmeticError:
-        finite = False
-    if not finite:
+        value = Decimal("Infinity")
+    if not math.isfinite(float(value)):
         raise ValuesError(f"its {name} is {shown_bytes(text)}, not a finite number")
     if port.at_least is not None and value < port.at_least:
         raise ValuesError(f"its {name} is {value}, below its least, {port.at_least}")

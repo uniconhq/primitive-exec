@@ -1209,6 +1209,7 @@ def exec_apart(work: Path, users: str, group: str) -> int:
     child = os.fork()
     if child:
         return child
+    ended = 1
     try:
         (cgroup / "cgroup.procs").write_text(str(os.getpid()))
         os.unshare(os.CLONE_NEWNS | os.CLONE_NEWCGROUP)
@@ -1222,10 +1223,12 @@ def exec_apart(work: Path, users: str, group: str) -> int:
             box.mount("tmpfs", Path(folder), "tmpfs", 0, "mode=0755")
         os.environ[box.BOX_USERS_VARIABLE] = users
         stepped(work)
+        ended = 0
     except BaseException:
         traceback.print_exc()
-        os._exit(1)
-    os._exit(0)
+        raise
+    finally:
+        os._exit(ended)
 
 
 @pytest.mark.parametrize(
