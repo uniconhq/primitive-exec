@@ -47,7 +47,7 @@ A program given a manifest declares values under `values:`, each read
 from the file of its name at the top of its outbox: a `number`, a `text`,
 or an `outcome`, one word of those it lists, each with a colour, such as
 `{type: outcome, outcomes: {accepted: green, wrong_answer: red}}`, the
-colours those of the runner schema's `$defs/colour`. They are read only
+colours those of the primitive schema's `$defs/colour`. They are read only
 when it finished; otherwise, or when one does not hold, there are none and
 `values_error` says why (`<name>.values_error` in the `programs` form).
 That never fails the step.
@@ -77,15 +77,15 @@ What is here:
 ## Running it locally
 
 You need Python 3.14, [uv](https://docs.astral.sh/uv/) and Docker. Some
-checks read from a `runner` checkout next to this one, at the release named
-in `.github/workflows/ci.yaml`.
+checks read from a `forge` checkout next to this one: its
+`primitive.schema.json`, and its own parser, which checks `primitive.yaml`.
 
 ```
 uv sync --locked
 uv run ruff format --check .
 uv run ruff check .
 uv run mypy
-uv run --with ruamel-yaml==0.19.1 python ../runner/scripts/check_declaration.py ../runner/schemas/primitive.schema.json .
+uv run --project ../forge unicon-forge check-primitive primitive.yaml
 uv run pytest -m "not image"
 uv run pytest -m image
 ```
@@ -129,8 +129,8 @@ Then pin that image in the deploy repo's `images.json`, and copy
   to both, and needs a new major.
 - A change to how forge writes a step job goes into `tests/fixtures/jobs/`
   too, copied from forge's `tests/fixtures/ci_files/`.
-- To move to a new runner release, change `RUNNER_REF` in both
-  workflows together.
+- CI and release check out forge's `main` beside this repo, so a change
+  to forge's rules for a declaration shows here at the next run.
 - `primitive.yaml` names no image. Deploy picks it, and the runner's
   labels name it.
 - exec refuses to start under root Docker, and needs `UNICON_BOX_USERS`

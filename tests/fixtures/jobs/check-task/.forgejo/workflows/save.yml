@@ -3,6 +3,9 @@
     inputs:
       run:
         required: true
+concurrency:
+  group: ${{ fromJSON(inputs.run).line }}
+  cancel-in-progress: true
 jobs:
   build-compare:
     name: build-compare

@@ -20,7 +20,7 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 NAME = "primitive-exec"
 SCHEMA_VERSION = 6
-SIBLING_SCHEMA = ROOT.parent / "runner" / "schemas" / "primitive.schema.json"
+SIBLING_SCHEMA = ROOT.parent / "forge/forge/domain/schemas/primitive.schema.json"
 SIBLING_DIFF = ROOT.parent / "deploy/devseed/workflows/judgekit/classic/v1/diff"
 USERNS = Path(__file__).resolve().parent / "userns.py"
 RUN_DOCUMENT = Path(__file__).resolve().parent / "run_document.py"

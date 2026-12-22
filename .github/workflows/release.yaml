@@ -12,9 +12,8 @@ permissions: {}
 
 # Laid out as in ci.yaml.
 env:
-  RUNNER_REF: v0.13.0
   IMAGE: ghcr.io/${{ github.repository }}
-  PRIMITIVE_SCHEMA: ${{ github.workspace }}/runner/schemas/primitive.schema.json
+  PRIMITIVE_SCHEMA: ${{ github.workspace }}/forge/forge/domain/schemas/primitive.schema.json
 
 jobs:
   check:
@@ -34,9 +33,9 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: uniconhq/runner
-          ref: ${{ env.RUNNER_REF }}
-          path: runner
+          repository: uniconhq/forge
+          ref: main
+          path: forge
           persist-credentials: false
 
       # A release is what deploy pins, so it comes from the reviewed branch.
@@ -69,7 +68,7 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run ruff check .
       - run: uv run mypy
-      - run: uv run --with ruamel-yaml==0.19.1 python ../runner/scripts/check_declaration.py "$PRIMITIVE_SCHEMA" .
+      - run: uv run --project ../forge --frozen unicon-forge check-primitive primitive.yaml
       - run: uv run pytest -m "not image"
 
       # Built once; the image tests run this image and the next job pushes it.

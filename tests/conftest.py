@@ -7,14 +7,14 @@ CPU, the step's box users, and the step folder at /work. They are skipped
 when Docker is not reachable.
 
 The contract checks use `primitive.schema.json` from `PRIMITIVE_SCHEMA`, or
-from a runner checkout beside this one, when it has the version 6 contract.
+from a forge checkout beside this one, when it has the version 6 contract.
 
 Every test gives exec a program's source, which exec compiles itself. The
 in-process tests import the program, which needs Linux, so elsewhere only the image
 tests are collected; those that run programs need root and isolate too, so
 they are skipped elsewhere and run in the privileged test container
 (`tests/Dockerfile`), which one image test starts. The declaration is
-checked by the runner's `check_declaration.py`, in CI.
+checked by forge's `unicon-forge check-primitive`, in CI.
 """
 
 import json
@@ -144,7 +144,7 @@ def docker(*arguments: str) -> str:
 
 @pytest.fixture(scope="session")
 def schema() -> dict[str, Any]:
-    """The runner's primitive.schema.json, when it has contract version 6."""
+    """Forge's primitive.schema.json, when it has contract version 6."""
     named = os.environ.get("PRIMITIVE_SCHEMA")
     path = Path(named) if named else SIBLING_SCHEMA
     if not path.is_file():

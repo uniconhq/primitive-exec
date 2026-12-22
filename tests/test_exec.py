@@ -207,7 +207,7 @@ def test_the_declaration_gives_each_word_of_ended_and_outcome_a_colour() -> None
     """`ended` is an outcome port of exactly the words `judge` gives; the
     step's `outcome` is `finished`, `unfinished` or `compile_error`, and
     the other forms' `finished` or `compile_error`. Each word has a colour,
-    one the runner's schema lists."""
+    one the primitive schema lists."""
     ended = {report.judge(make_run(**changes), code) for changes, code, _ in JUDGED}
     outputs = declaration()["outputs"]
     assert outputs["ended"]["type"] == "outcome"
