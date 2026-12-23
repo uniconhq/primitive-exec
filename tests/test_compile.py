@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 import write_languages
 from exec import box
@@ -848,6 +849,27 @@ def test_a_percent_or_bang_python_reads_is_no_magic(tmp_path: Path, cell: str) -
 
 
 @pytest.mark.parametrize(
+    "cell",
+    [
+        "print(1)\n\n\ré",
+        "x = 1\n\r\n\ré = 2\n",
+        "(",
+        '"""',
+        "\0",
+        "if x:\n        a\n    b",
+        "if x:\n        a\n\tb",
+    ],
+)
+def test_a_cell_python_cannot_read_as_tokens_is_left_to_the_compile(
+    tmp_path: Path, cell: str
+) -> None:
+    folder = make_folder(
+        tmp_path / "folder", {"run.ipynb": notebook_of(("code", cell))}
+    )
+    source_folder.prepare((folder,), tmp_path / "copy", "ipynb", None)
+
+
+@pytest.mark.parametrize(
     ("text", "line"),
     [
         ("{", "the notebook run.ipynb is not valid JSON"),
@@ -1623,3 +1645,15 @@ def test_the_declaration_lists_the_languages_the_recipes_hold() -> None:
     for recipe in recipes.RECIPES.values():
         assert {recipe.uses, recipe.companion} <= {None, *recipes.RECIPES}
         assert bool(recipe.tool and recipe.versions) != bool(recipe.uses)
+
+
+def test_a_released_language_is_never_dropped_or_renamed() -> None:
+    """A contest that uses a language exec no longer lists cannot be opened.
+    Add a language here once a release has it; never take one out."""
+    released = {
+        *("c", "cpp", "java", "python", "ipynb"),  # v2.0.0
+        *("kotlin", "javascript", "typescript", "csharp"),  # v5.0.0
+        *("rust", "r", "ruby"),
+    }
+    declared = yaml.safe_load(write_languages.DECLARATION.read_text())["languages"]
+    assert released <= set(declared)

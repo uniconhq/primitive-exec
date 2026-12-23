@@ -1100,6 +1100,14 @@ def test_a_run_can_neither_drop_nor_ask_for_a_files_pages(
     ]
 
 
+def test_a_run_can_load_nothing_into_the_kernel(run: Any, tmp_path: Path) -> None:
+    """A machine whose kernel allows bpf to any user would let a run hand it
+    code: the box launcher's filter refuses the call whatever the machine
+    allows."""
+    outputs = by_run(run([("main-1", "bpf\n")]))
+    assert printed(tmp_path / "work", outputs["main-1"]) == "bpf ENOSYS\n"
+
+
 def test_what_a_run_brings_into_memory_goes_with_its_box(
     run: Any, unread: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

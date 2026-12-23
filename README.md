@@ -152,10 +152,12 @@ five, so change one here first and then forge, on a branch of the same name.
   toolchain, versions, memory, compile and run. After a change there, run
   `PYTHONPATH=src uv run scripts/write_languages.py`. Forge needs no change,
   unless the language's packages come from somewhere new.
+- A language that was in a release stays in `primitive.yaml` under the same
+  name: a contest that uses one exec has dropped can no longer be opened.
 - Forge reads exec's ports from the `primitive.yaml` in the image it grades
   with. A change to the ports needs a new major.
-- `primitive.yaml` names no image. Deploy picks it, and the runner's
-  labels name it.
+- `primitive.yaml` names no image. Deploy picks it, and forge gives its name
+  to each job. A runner's labels say whose machine it is and what it has.
 - exec refuses to start under root Docker, and needs `UNICON_BOX_USERS`
   and `UNICON_STEP_MEMORY_MB`. A dev stack sets `UNICON_DEV_ROOT_DOCKER=1`;
   a grading machine never does.

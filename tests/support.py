@@ -30,9 +30,6 @@ TASK = "in/task"
 STORE = "server/unicon/packages.git/info/lfs/objects"
 """Where a test's pieces are fetched from, under its step folder, which
 exec reaches as the platform's package store."""
-"""Where a test writes a step's inputs whole. A step job gives exec its
-ports instead, which exec lays out itself (`exec.prepare`); `stepped`, and
-`RUN_DOCUMENT` in the image, hand these to exec's `run`."""
 BOX_USERS = "60000-60009"
 """The box users the tests give exec: one step's range."""
 CACHE_CAP_BYTES = str(10 * 1024**3)
@@ -812,6 +809,16 @@ elif case == "shared-pages":
         number = x86_64 if platform.machine() == "x86_64" else aarch64
         made = libc.syscall(number, *[ctypes.c_long(0)] * 6)
         print(name, "made" if made >= 0 else errno.errorcode[ctypes.get_errno()])
+elif case == "bpf":
+    import ctypes, errno, platform, struct
+
+    # BPF_MAP_CREATE of an array map of one entry, its key and value 4 bytes.
+    # An empty request would be refused as invalid though the call is allowed.
+    libc = ctypes.CDLL(None, use_errno=True)
+    number = {"x86_64": 321, "aarch64": 280}[platform.machine()]
+    asked = struct.pack("IIII", 2, 4, 4, 1).ljust(128, bytes(1))
+    made = libc.syscall(number, 0, asked, len(asked))
+    print("bpf", "made" if made >= 0 else errno.errorcode[ctypes.get_errno()])
 elif case == "leave-marks":
     import mmap
 

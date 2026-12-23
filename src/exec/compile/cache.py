@@ -7,6 +7,7 @@ Only exec, as root, writes here, and a box sees of it only its own `/env`.
 import contextlib
 import fcntl
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -409,7 +410,7 @@ def fetch(links: dict[str, str], piece: dict[str, Any], folder: Path) -> Path:
             path.open("wb") as copy,
         ):
             shutil.copyfileobj(answer, copy)
-    except OSError as error:
+    except (OSError, http.client.HTTPException) as error:
         raise PrimitiveError(
             f"the environment piece {digest} could not be fetched: {error}"
         ) from error

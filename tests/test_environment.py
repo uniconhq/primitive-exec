@@ -11,9 +11,11 @@ import platform
 import resource
 import shutil
 import signal
+import socketserver
 import stat
 import sys
 import tarfile
+import threading
 import time
 import zipfile
 from dataclasses import dataclass, field
@@ -583,6 +585,47 @@ def test_what_the_child_raises_or_its_end_is_the_steps_error(
     monkeypatch.setattr(environment, "install_conda", exited)
     with pytest.raises(PrimitiveError, match=r"installer exited with code 3$"):
         environment.install_apart(tmp_path, make_lock())
+
+
+@pytest.mark.parametrize(
+    ("answer", "said"),
+    [
+        (b"HTTP/1.0 404 Not Found\r\n\r\n", "HTTP Error 404: Not Found"),
+        (b"not http at all\r\n", "not http at all\r\n"),
+        (
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n",
+            "IncompleteRead(0 bytes read)",
+        ),
+        (b"", "Remote end closed connection without response"),
+    ],
+    ids=["refused", "no-status", "broken-off", "closed"],
+)
+def test_a_conda_piece_that_cannot_be_fetched_is_the_steps_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: bytes, said: str
+) -> None:
+    """It is fetched in the installer's child process, so what is raised has
+    to come back from there whatever the server did."""
+
+    class Answers(socketserver.StreamRequestHandler):
+        def handle(self) -> None:
+            while self.rfile.readline().strip():
+                pass
+            self.wfile.write(answer)
+
+    async def fetching(fetched: Path, *given: object) -> None:
+        server = socketserver.TCPServer(("127.0.0.1", 0), Answers)
+        threading.Thread(target=server.handle_request, daemon=True).start()
+        links = {TOOLS: f"http://127.0.0.1:{server.server_address[1]}/piece"}
+        cache.fetch(links, {"sha256": TOOLS, "size": 1}, fetched)
+
+    # macOS cannot look up its proxies in a forked child.
+    monkeypatch.setenv("no_proxy", "*")
+    monkeypatch.setattr(environment, "install_conda", fetching)
+    with pytest.raises(PrimitiveError) as raised:
+        environment.install_apart(tmp_path, make_lock())
+    assert str(raised.value) == (
+        f"the environment piece {TOOLS} could not be fetched: {said}"
+    )
 
 
 def test_an_installed_link_out_of_the_folder_is_refused(

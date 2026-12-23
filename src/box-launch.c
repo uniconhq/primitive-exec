@@ -19,6 +19,9 @@
  *   them or read their state. What a box brings into memory by reading, exec
  *   drops with it (`give_back` in box.py). mincore and madvise are left on:
  *   the kernel itself holds them to files the caller could write.
+ * - bpf: it hands code to the kernel, which every box shares, and where the
+ *   machine allows it to any user, a hole in the kernel's check of that code
+ *   is a way out of the box. No program here needs it.
  * - fcntl's F_SETPIPE_SZ: the pipe of a link is shared, and a program that
  *   shrank it could make the other wait in a write that would have fitted.
  *
@@ -76,6 +79,7 @@ main(int argc, char **argv)
     SCMP_SYS(mbind),
     SCMP_SYS(move_pages),
     SCMP_SYS(migrate_pages),
+    SCMP_SYS(bpf),
   };
   static const int fcntls[] = { SCMP_SYS(fcntl), SCMP_SYS(fcntl64) };
   int err;

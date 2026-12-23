@@ -14,8 +14,8 @@ def apart[Result](work: Callable[[], Result], memory_kb: int | None = None) -> R
     """What `work` returns, done in a forked child process: the memory it
     takes is freed as the child exits, where exec's own process would keep
     most of it, and `memory_kb` is the most it may take. What it raises is
-    raised here, its cause kept when that is an `OSError`, which says whether
-    the disk was full."""
+    raised here, and when its cause is an `OSError`, that error's number and
+    text are kept as the cause, which say whether the disk was full."""
     reading, writing = os.pipe()
     child = os.fork()
     if child == 0:
@@ -48,11 +48,15 @@ def outcome[Result](
     work: Callable[[], Result], memory_kb: int | None
 ) -> tuple[Result | None, Exception | None, OSError | None]:
     """What `work` returned, or what it raised and why. The traceback is
-    dropped, and with it what the work still held of its memory."""
+    dropped, and with it what the work still held of its memory. The cause is
+    a new plain `OSError`, since the one raised can hold what cannot be
+    pickled, as an `HTTPError` holds its open connection."""
     try:
         if memory_kb is not None:
             resource.setrlimit(resource.RLIMIT_DATA, (memory_kb * 1024,) * 2)
         return work(), None, None
     except Exception as error:  # noqa: BLE001 it is raised again in exec's own process
-        cause = error.__cause__ if isinstance(error.__cause__, OSError) else None
+        cause = None
+        if isinstance(error.__cause__, OSError):
+            cause = OSError(error.__cause__.errno, error.__cause__.strerror)
         return None, error.with_traceback(None), cause

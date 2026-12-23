@@ -94,7 +94,8 @@ def magic_line(code: str) -> str | None:
     """The first line of a cell that starts a statement with `%` or `!`.
     The cell is read as Python tokens, so a `%` that continues an expression
     or sits inside a string is not one. A cell Python cannot read as tokens
-    is left to the compile, which says why.
+    is left to the compile, which says why. The tokenizer raises a
+    `UnicodeDecodeError` for some lines with a lone carriage return.
     """
     starting = True
     try:
@@ -112,6 +113,6 @@ def magic_line(code: str) -> str | None:
                 if token.string in MAGIC_STARTS:
                     return token.line.strip()
                 starting = False
-    except tokenize.TokenError, SyntaxError:
+    except tokenize.TokenError, SyntaxError, UnicodeDecodeError:
         return None
     return None
