@@ -11,8 +11,6 @@ def main() -> None:
     from exec.compile.environment import LockedSet, assembled, read_lock
 
     root = Path("/work")
-    for name in ("programs", "locks", "envs", "items"):
-        (cache.CACHE / name).mkdir(exist_ok=True)
     lock = json.loads(Path("/fixture.json").read_bytes())
     (languages,) = lock["sets"]["task"].values()
     root.mkdir(parents=True, exist_ok=True)
@@ -20,8 +18,7 @@ def main() -> None:
     file.write_text(json.dumps(lock))
     locked = LockedSet(file, "task", "file:///archives")
     for language in languages:
-        with assembled(root, read_lock(locked, language)):
-            pass
+        assembled(root, read_lock(locked, language))
     (cache.CACHE / "test-lock.json").write_text(file.read_text())
 
 

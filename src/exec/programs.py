@@ -1,7 +1,5 @@
 """Running the batch: each item's programs in their boxes, one alone, or
-several side by side joined by pipes, and what each did and left in its
-outbox.
-"""
+several side by side joined by pipes."""
 
 import contextlib
 import os
@@ -52,15 +50,14 @@ from exec.report import STDOUT, copy_outbox, judge, values, write_json
 from exec.shared import OUTBOX_FILES, OUTPUT_LIMIT, PrimitiveError
 
 BOX = 0
-"""The box every item of the one-program form runs in, one after another,
-made afresh each time."""
+"""The box every item of the one-program form runs in, made afresh each
+time."""
 
 
 @dataclass(frozen=True)
 class Compiled:
-    """A source's program as exec holds it: its language, its file, which
-    each run's box gets a copy of, its locked toolchain, and what it
-    starts from, read from it in its language's format."""
+    """A source's program as exec holds it; each run's box gets a copy of
+    its file."""
 
     language: str
     path: Path
@@ -69,42 +66,28 @@ class Compiled:
 
     @property
     def uses_folder(self) -> bool:
-        """Whether its runs see the locked toolchain at `/env`."""
         return recipe(self.language).uses_folder(self.toolchain.lock)
 
     def box_kb(self) -> int:
-        """What the program takes in a box's tmpfs, in kilobytes: its file
-        to whole 4 KB pages, or the files it unpacks to."""
         if recipe(self.language).format.unpacked:
             return unpacked_kb(self.path)
         return 4 * -(-self.path.stat().st_size // 4096)
 
     def command(self, entry: Entry) -> list[str]:
-        """The command line that runs this program, by its recipe. A runtime
-        is the locked one, started by its path under `/env`."""
         folder = self.toolchain.folder() if self.uses_folder else None
         launch = Launch(folder, self.start, int(entry.memory_limit))
         return recipe(self.language).run(launch)
 
 
 def run_batch(root: Path, items: list[Item]) -> list[dict[str, object]]:
-    """Check the step has a box user for each program of a run and room for
-    the compile box, or the box its lock's sources build in
-    (`check_room`), set the step up for its boxes, capped at
-    its memory (`step_memory_kb`), compile each source of the batch once,
-    then check that memory holds each item's boxes side by side
-    (`check_memory`) and run the items one after another, in the order
-    given, each in a fresh set of boxes with fresh copies of its programs,
-    and return one outputs entry per item.
+    """Compile each source of the batch once, then run the items one after
+    another, each in a fresh set of boxes, and return one outputs entry per
+    item. When a source does not compile no program runs.
 
-    When a source does not compile no program runs, and every item's
-    outcome is `compile_error`, with the logs (`not_compiled`).
-
-    isolate's meta files and its own standard error, and the links to the
-    pipes, go in a folder of exec's in the container's `/tmp`, which no box
-    sees but for its own folder of pipes. The compiles go in a folder of exec's
-    under the working directory, which holds a program up to 32 MB for
-    each source, and each box's data is linked into another there.
+    isolate's meta files and the links to the pipes go in the container's
+    `/tmp`, which no box sees but for its own folder of pipes. The compiles
+    go under the working directory, which holds a program up to 32 MB for
+    each source.
     """
     users = box_users()
     most = max((len(item.programs) for item in items), default=0)
@@ -131,25 +114,12 @@ def run_batch(root: Path, items: list[Item]) -> list[dict[str, object]]:
     stage = Path(tempfile.mkdtemp(prefix="data-", dir=root))
     toolchains: dict[Source, Toolchain] = {}
     shared: dict[str, Toolchain] = {}
-    stack = contextlib.ExitStack()
     try:
         for source, lock in locks.items():
             if lock.fingerprint not in shared:
-                shared[lock.fingerprint] = Toolchain(root, lock, stack)
+                shared[lock.fingerprint] = Toolchain(root, lock)
             toolchains[source] = shared[lock.fingerprint]
-        built: dict[Source, Built] = {}
-        for item in items:
-            for source in item.sources:
-                if source not in built and not source.program:
-                    built[source] = make_ready(toolchains[source])
-                elif source not in built:
-                    built[source] = build(
-                        source.program,
-                        source.language,
-                        source.entry,
-                        work / str(len(built)),
-                        toolchain=toolchains[source],
-                    )
+        built = build_each(items, toolchains, work)
         compiled = {
             source: Compiled(
                 source.language,
@@ -192,28 +162,42 @@ def run_batch(root: Path, items: list[Item]) -> list[dict[str, object]]:
                 outputs = run_item(root, item, compiled, scratch, data)
             results.append({"run": item.run, "outputs": outputs | logs(item, built)})
     finally:
-        stack.close()
         shutil.rmtree(scratch, ignore_errors=True)
         shutil.rmtree(work, ignore_errors=True)
         shutil.rmtree(stage, ignore_errors=True)
     return results
 
 
+def build_each(
+    items: list[Item], toolchains: dict[Source, Toolchain], work: Path
+) -> dict[Source, Built]:
+    built: dict[Source, Built] = {}
+    for item in items:
+        for source in item.sources:
+            if source not in built and not source.program:
+                built[source] = make_ready(toolchains[source])
+            elif source not in built:
+                built[source] = build(
+                    source.program,
+                    source.language,
+                    source.entry,
+                    work / str(len(built)),
+                    toolchain=toolchains[source],
+                )
+    return built
+
+
 def logs(item: Item, built: dict[Source, Built]) -> dict[str, object]:
-    """Each compile log of the item's programs: `log` for the one-program
-    form and the build form, `<name>.log` for the several-programs form."""
     if item.form != "programs":
         return {"log": built[item.sources[0]].log}
     return {f"{entry.name}.log": built[entry.source].log for entry in item.programs}
 
 
 def not_compiled(item: Item, built: dict[Source, Built]) -> dict[str, object]:
-    """The outputs of an item when the batch ran nothing: its logs, and as
-    its outcome `compile_error` when any source of the batch did not
-    compile, else, for the build form, which runs nothing, `finished`.
-    Every item gives the same outcome, even a build item whose own source
-    compiled, as the declaration's `once` says, so a forge reading items
-    one by one reads the right one."""
+    """The outputs of an item when the batch ran nothing. Every item gives
+    the same outcome, even a build item whose own source compiled, as the
+    declaration's `once` says, so a forge reading items one by one reads
+    the right one."""
     failed = any(each.outcome != "finished" for each in built.values())
     return logs(item, built) | {"outcome": "compile_error" if failed else "finished"}
 
@@ -225,23 +209,14 @@ def run_item(
     scratch: Path,
     data: Path,
 ) -> dict[str, object]:
-    """Run an item of the one-program form, its program as `compiled` holds
-    it, in a fresh box and return its outputs, all of them whatever the
-    outcome: its outbox, with what it printed, its CPU and wall time and
-    its peak memory, how it ended, `finished` or `unfinished` as its
-    outcome, and for a program given a manifest its values or why they
-    were not read (`values_error`).
+    """Run an item of the one-program form in a fresh box and return its
+    outputs, all of them whatever the outcome.
 
-    The box's folder is a tmpfs of its own, laid out as `/box/program`, the
-    copy of the program, `/box/run`, the run's working directory,
-    `/box/out`, its outbox, copied out before the tmpfs goes
-    (`copy_outbox`), and `/box/tmp` and `/box/shm`, which the run sees as
-    `/tmp` and `/dev/shm` too, so the tmpfs's size and inode cap hold them.
-    Its data, linked into `data`, is bound at `/data`. A program that uses a
-    GPU has the GPUs' memory wiped first (`wipe_gpus`).
-
-    The time is the CPU time isolate measured; a run the wall clock
-    stopped, one that slept or waited, may have used little.
+    The box's folder is a tmpfs of its own; the run sees `/box/tmp` and
+    `/box/shm` as `/tmp` and `/dev/shm` too, so the tmpfs's size and inode
+    cap hold them. A program that uses a GPU has the GPUs' memory wiped
+    first (`wipe_gpus`). The time is the CPU time isolate measured; a run the
+    wall clock stopped, one that slept or waited, may have used little.
     """
     (entry,) = item.programs
     own = compiled[entry.source]
@@ -279,14 +254,10 @@ def run_item(
 
 
 def fill_box(item: Item, entry: Entry, own: Compiled, box: Path) -> None:
-    """Copy a program of the item, compiled as `own`, into its box at
-    `/box/program`, before its clock starts: a folder program unpacked, with
-    its recipe's links beside its files, and one file executable for a
-    native executable, since the file under `in/` may not be, and readable
-    for the others.
-
-    The program is the copy's owner while it runs, so it may change its
-    mode, times or attributes; the copy goes with the box.
+    """Copy a program into its box before its clock starts. A native
+    executable is made executable, since the file under `in/` may not be.
+    The program owns the copy while it runs, so it may change its mode,
+    times or attributes; the copy goes with the box.
     """
     own_recipe = recipe(own.language)
     copy = box / "program"
@@ -306,19 +277,10 @@ def fill_box(item: Item, entry: Entry, own: Compiled, box: Path) -> None:
 def execute(
     entry: Entry, program: Compiled, output: Path, scratch: Path, data: Path
 ) -> Run:
-    """Run the program of the one-program form in box `BOX`, already made
-    and filled, by `isolate_command`, and return what it did.
-
-    isolate's `--special-files` is always given, as the programs form gives
-    it.
-
-    Its data is bound at `/data` (`data_binding`), and standard input is
-    empty, `/dev/null`. Standard output is a pipe exec reads into `output`
-    up to `OUTPUT_LIMIT` and one byte more, then closes, so output costs
-    the box no memory and a run printing on past the limit dies of
-    `SIGPIPE`; the output kept is cut to the limit.
-
-    isolate failing itself (`XX`) is an error of the step.
+    """Run the program of the one-program form in box `BOX` and return what
+    it did. Standard output is a pipe exec reads up to `OUTPUT_LIMIT` and
+    one byte more, then closes, so output costs the box no memory and a run
+    printing on past the limit dies of `SIGPIPE`.
     """
     meta = scratch / "meta"
     errors = scratch / "errors"
@@ -400,14 +362,10 @@ WALL_CLOCK_MESSAGE = "Time limit exceeded (wall clock)"
 
 @dataclass
 class Running:
-    """One program while the item runs: its entry, its box and that box's
-    folder, the folder its outbox is copied to, its ends of the links
-    (`make_links`), the isolate that keeps it, a descriptor for that
-    process and one on its box's `cgroup.events`, and the thread reading
-    its standard output. `seen` says the box's cgroup has been seen holding
-    a process, `ended_at` is in milliseconds from just before the first
-    program started, `stopped_by` what stopped it, and `run` what it did,
-    once its isolate has exited.
+    """One program while the item runs. `seen` says the box's cgroup has
+    been seen holding a process, `ended_at` is in milliseconds from just
+    before the first program started, and `run` is set once its isolate
+    has exited.
     """
 
     entry: Entry
@@ -438,19 +396,9 @@ def run_programs(
     users: range,
 ) -> dict[str, object]:
     """Run an item of the several-programs form, its programs side by side,
-    each as `compiled` holds it, in a fresh box, and return its outputs:
-    each program's outbox as `<name>.output`, its facts as `<name>.<fact>`
-    and as the file `<name>.facts`, the values of each given a manifest as
-    `<name>.<value>`, and the outcome, `finished`.
-
-    Each box's folder is a tmpfs of its own, laid out as exec's:
-    `/box/program`, the copy of the program, `/box/run`, its working
-    directory, `/box/out`, its outbox, and `/box/tmp` and `/box/shm`. Its
-    pipes are under `/pipes` (`make_links`). Each program's own data, linked
-    into `data/<name>`, is bound at `/data`. Every box is made and filled
-    before the first program starts, after one wipe of the GPUs' memory
-    when any program uses a GPU (`wipe_gpus`). Each program may give back
-    `OUTPUT_LIMIT` and `OUTBOX_FILES`, as one alone may.
+    each in a fresh box, and return its outputs. Every box is made and
+    filled before the first program starts, after one wipe of the GPUs'
+    memory when any program uses a GPU (`wipe_gpus`).
     """
     out = root / "out" / str(item.number)
     out.mkdir(parents=True, exist_ok=True)
@@ -521,17 +469,14 @@ def make_links(
     stack: contextlib.ExitStack,
 ) -> None:
     """Make each link before any box starts, an anonymous pipe each, and
-    give each program its ends, closed with `stack`.
+    give each program its ends.
 
-    A link `a -> b` is a pipe whose writing end `a` inherits and whose
-    reading end `b` inherits, each under the number exec holds it by. In
-    `a`'s folder under `pipes`, which its box sees as `PIPES`, `to_b` is a
-    link to its end under `/proc/self/fd`, and in `b`'s `from_a` is. A
-    pipe opened again by its path never waits for the other end, there or
-    gone, and reads what is left in it. The pipe is owned by the writing
-    program's box user and in the reading program's group (`PIPE_MODE`),
-    box `n`'s user being the `n`th, so neither box can open it the other
-    way.
+    A link `a -> b` is a pipe whose ends `a` and `b` inherit, each under the
+    number exec holds it by, reached through `to_b` and `from_a` links to
+    `/proc/self/fd`. A pipe opened again by its path never waits for the
+    other end, there or gone, and reads what is left in it. The pipe is
+    owned by the writing program's box user and in the reading program's
+    group (`PIPE_MODE`), so neither box can open it the other way.
 
     exec keeps every end as the program's stand-in, until it has seen the
     program end. The program at the other end then sees no end of input
@@ -560,7 +505,6 @@ def make_links(
 
 
 def close_quietly(descriptor: int) -> None:
-    """Close a descriptor that may be closed already."""
     with contextlib.suppress(OSError):
         os.close(descriptor)
 
@@ -572,19 +516,12 @@ def start(
     data: Path,
     stack: contextlib.ExitStack,
 ) -> subprocess.Popen[bytes]:
-    """Start one program in its box, already made and filled, and return
-    the isolate that keeps it.
+    """Start one program in its box and return the isolate that keeps it.
 
-    The isolate command line is exec's (`isolate_command`), for box
-    `each.number`, with the program's folder of pipe links bound read-only
-    as `PIPES`, its ends of the links inherited, its data at `/data`, and
-    isolate's `--special-files`, as the one-program form gives it. The
-    folder is in the container's `/tmp`, which a step may mount `noexec`, as
-    Docker mounts a tmpfs; in a user namespace that flag cannot be taken
-    away, so the folder is bound `noexec` too, or isolate could not bind
-    it. Standard input is `/dev/null`, and standard output is read into its
-    outbox's copy as `stdout`, up to `OUTPUT_LIMIT` and one
-    byte more, as exec reads a run's. Standard error goes nowhere.
+    The folder of pipe links is in the container's `/tmp`, which a step may
+    mount `noexec`, as Docker mounts a tmpfs; in a user namespace that flag
+    cannot be taken away, so the folder is bound `noexec` too, or isolate
+    could not bind it.
     """
     entry = each.entry
     bound = f"--dir={PIPES.lstrip('/')}={pipes / entry.name}:noexec"
@@ -627,16 +564,13 @@ def start(
 
 
 def keep(source: IO[bytes], target: Path, limit: int, printed: list[int]) -> None:
-    """Read a program's standard output into `target`, up to
-    `limit`, as exec reads a run's, and keep in `printed` how many bytes it
-    gave."""
     with source, target.open("wb") as stream:
         printed[0] = pump(source.fileno(), stream, limit)
 
 
 def stop_quietly(keeper: subprocess.Popen[bytes]) -> None:
-    """Kill an isolate still running while an error ends the batch, and
-    reap it; the box's clean-up kills what it kept."""
+    """Kill an isolate still running while an error ends the batch; the
+    box's clean-up kills what it kept."""
     if keeper.poll() is None:
         keeper.kill()
         keeper.wait()
@@ -646,19 +580,12 @@ def watch(running: list[Running], started: float) -> None:
     """Wait for every program to end.
 
     Each program's ending time is when its box's cgroup empties after it
-    was seen holding a process, which `cgroup.events` tells, or failing
-    that when its isolate exits, in milliseconds from `started`, taken just
-    before the first program was started. The programs that end at one wake
-    are given the same time, and each wake a time at least 1 ms after the
-    one before, so a program that ended because another's end was let go,
-    which is always at a later wake, is always later, though both fell in
-    one millisecond. Each `cgroup.events` was read once as it was opened,
-    so it wakes a poll only on a change. When an isolate exits, its program's
-    run is read (`reap`), and if it is the first to end over a limit of its
-    own (`OVER_LIMIT`), or to end at all with `stops_others`, and nothing
-    stopped it, every program still running is stopped, `stopped_by` it
-    once isolate says it stopped it. Only then are its stand-ins closed, so
-    the others see it gone; a stopper's are held until every program has
+    was seen holding a process, or failing that when its isolate exits.
+    Each wake gets a time at least 1 ms after the one before, so a program
+    that ended because another's end was let go, which is always at a later
+    wake, is always later, though both fell in one millisecond. Each
+    `cgroup.events` was read once as it was opened, so it wakes a poll only
+    on a change. A stopper's stand-ins are held until every program has
     ended, so none it stopped sees it gone first.
     """
     poller = select.poll()
@@ -682,10 +609,7 @@ def watch(running: list[Running], started: float) -> None:
                 continue
             each = owner
             if descriptor == each.events_fd:
-                if populated(descriptor):
-                    each.seen = True
-                elif each.seen and each.ended_at is None:
-                    each.ended_at = now
+                note_change(each, descriptor, now)
                 continue
             reap(each)
             for done in (each.keeper_fd, each.events_fd):
@@ -700,12 +624,19 @@ def watch(running: list[Running], started: float) -> None:
         close_quietly(stand_in)
 
 
+def note_change(each: Running, events: int, now: int) -> None:
+    if populated(events):
+        each.seen = True
+    elif each.seen and each.ended_at is None:
+        each.ended_at = now
+
+
 def let_go(
     each: Running, running: list[Running], stopper: str | None, held: list[int]
 ) -> str | None:
     """Once a program has ended, stop the others if it is the first whose
-    ending stops them, then close its stand-ins, or put them in `held` when
-    it stopped the others; return the stopper, if any."""
+    ending stops them, then close its stand-ins, or hold them when it
+    stopped the others."""
     if stopper is None and stops(each):
         stopper = stop_others(each, running)
         held.extend(each.ends)
@@ -716,17 +647,14 @@ def let_go(
 
 
 def populated(descriptor: int) -> bool:
-    """Whether a box's cgroup holds a process, from its `cgroup.events`,
-    read again from the start, which also readies it to wake the next
-    poll."""
+    """Whether a box's cgroup holds a process. Reading `cgroup.events` again
+    also readies it to wake the next poll."""
     os.lseek(descriptor, 0, os.SEEK_SET)
     lines = os.read(descriptor, 4096).decode().splitlines()
     return "populated 1" in lines
 
 
 def stops(each: Running) -> bool:
-    """Whether a program that ended stops the others: it was not stopped
-    itself, and it ended over a limit of its own or has `stops_others`."""
     assert each.run is not None
     if each.run.interrupted:
         return False
@@ -735,9 +663,8 @@ def stops(each: Running) -> bool:
 
 
 def stop_others(each: Running, running: list[Running]) -> str:
-    """Stop every program still running for `each`, by asking its isolate,
-    which stops the box and says so in its meta file, and return the
-    stopper's name."""
+    """Stop every program still running by asking its isolate, which stops
+    the box and says so in its meta file."""
     for other in running:
         if other.run is None and other.keeper is not None:
             other.stopped_by = each.entry.name
@@ -747,9 +674,7 @@ def stop_others(each: Running, running: list[Running]) -> str:
 
 def reap(each: Running) -> None:
     """Read what one program did once its isolate has exited, its box still
-    there, and copy its outbox out, beside what it printed. Its
-    `stopped_by` stands where isolate says it stopped it, and is the wall
-    clock where that stopped it."""
+    there, and copy its outbox out."""
     assert each.keeper is not None
     code = each.keeper.wait()
     assert each.reader is not None
@@ -766,10 +691,9 @@ def reap(each: Running) -> None:
 
 
 def finish(each: Running, code: int) -> Run:
-    """What a program did, from its isolate's exit `code` and meta file, as
-    exec reads them. An isolate stopped before it could take a stop as one,
-    which kills it before its box is made, is a program stopped before it
-    ran. isolate failing itself (`XX`) is an error of the step.
+    """What a program did, from its isolate's exit `code` and meta file. An
+    isolate stopped before it could take a stop as one, which kills it
+    before its box is made, is a program stopped before it ran.
     """
     found = read_meta(each.meta)
     status = found.get("status", "")
@@ -796,11 +720,6 @@ def finish(each: Running, code: int) -> Run:
 
 
 def program_facts(each: Running) -> dict[str, object]:
-    """One program's facts, its box still there: its time and memory, how it
-    ended, as exec judges a run, the signal that ended it, when it ended
-    and what stopped it; and for a program given a manifest, the values it
-    wrote, as `values`, or why none were read, as `values_error`.
-    """
     assert each.run is not None and each.ended_at is not None
     run, entry = each.run, each.entry
     ended = judge(run, each.out_of_memory)
@@ -827,7 +746,6 @@ def program_facts(each: Running) -> dict[str, object]:
 
 
 def signal_name(number: int) -> str:
-    """A signal's name, such as `SIGPIPE`."""
     try:
         return signal.Signals(number).name
     except ValueError:
@@ -835,8 +753,6 @@ def signal_name(number: int) -> str:
 
 
 def environment_binding(program: Compiled) -> list[str]:
-    """isolate's option binding the program's locked toolchain at `/env`,
-    read-only, or none for a program that runs without it."""
     if not program.uses_folder:
         return []
     return [f"--dir=env={program.toolchain.folder()}"]

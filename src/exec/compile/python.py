@@ -1,6 +1,5 @@
 """Python and notebooks: the check every source passes, and the zip
-application that runs the entry.
-"""
+application that runs the entry."""
 
 import re
 import zipfile
@@ -10,7 +9,6 @@ from exec.compile.shared import Sources, argument
 
 PYTHON_SHEBANG = b"#!/usr/bin/env python3\n"
 PYTHON_FOLDER = "source"
-"""Where a Python program holds the source folder, beside its `__main__.py`."""
 PYTHON_LAUNCHER = """\
 import sys
 import zipimport
@@ -39,13 +37,10 @@ PYTHON_MAIN = re.compile(
     re.M,
 )
 BYTECODE = "/tmp/pycache"
-"""Where the check writes its bytecode: the box's `/tmp`, since the sources
-are read-only in the box."""
+"""The box's `/tmp`, since the sources are read-only in the box."""
 
 
 def command(sources: Sources, interpreter: str) -> list[str]:
-    """The command line that checks every source with py_compile, using
-    `interpreter`, the one programs run with."""
     return [
         interpreter,
         "-I",
@@ -58,9 +53,8 @@ def command(sources: Sources, interpreter: str) -> list[str]:
 
 
 def write_zip_application(source: Path, sources: Sources, binary: Path) -> None:
-    """Write the folder at `source` and the launcher for its entry as a zip
-    application, behind a shebang line, so the interpreter runs it as a
-    script."""
+    """Write the folder and the launcher for its entry as a zip application,
+    behind a shebang line."""
     launcher = PYTHON_LAUNCHER.format(entry=sources.entry, folder=PYTHON_FOLDER)
     with binary.open("wb") as stream:
         stream.write(PYTHON_SHEBANG)

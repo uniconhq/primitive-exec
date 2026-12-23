@@ -1,11 +1,6 @@
 """exec laying out a step from the job's environment, in this process, in a
-job's workspace laid out in place: the task, workflow and submission
-checkouts under `step/in/`, and earlier steps' artifacts under
-`step/in/art/`. Each step's variables are its job's in forge's goldens
-(fixtures/jobs/), with each `${{ }}` filled as Forgejo fills it from the
-call's inputs. A test stands in for an earlier step by writing its
-artifact, and catches the items exec would run. The seal is the job's
-line after exec, run on a step folder exec left.
+job's workspace. Each step's variables are its job's in forge's goldens
+(fixtures/jobs/), with each `${{ }}` filled as Forgejo fills it.
 """
 
 import hashlib
@@ -65,7 +60,6 @@ def called(case: str, file: str, job: str, outer: Mapping[str, str]) -> dict[str
 
 
 def exec_step(case: str, file: str, job: str) -> dict[str, Any]:
-    """The step of the job `job` that runs exec."""
     steps = jobs(case, file)[job]["steps"]
     found: dict[str, Any] = next(
         each for each in steps if "TYPES" in each.get("env", {})
@@ -204,7 +198,6 @@ def runs_of(found: dict[str, Any]) -> list[str]:
 
 
 def at(path: Path) -> str:
-    """`path` under the step folder."""
     return str(path.relative_to(Path("step").absolute()))
 
 
@@ -232,7 +225,6 @@ def shown(item: Item) -> dict[str, Any]:
 
 
 def first(found: dict[str, Any]) -> dict[str, Any]:
-    """The inputs of the first item exec would run."""
     return shown(found["items"][0])
 
 

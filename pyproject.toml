@@ -34,7 +34,19 @@ line-length = 88
 src = ["src", "tests"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "N", "UP", "B", "A", "C4", "PTH", "RUF"]
+preview = true
+explicit-preview-rules = true
+select = [
+    "E", "F", "I", "N", "UP", "B", "A", "C4", "PTH", "RUF", "ARG", "ASYNC", "BLE", "DTZ", "ERA", "S110",
+    "C901", "PLR0912", "PLR0915", "SLF001", "PLC2701",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# A test asks for a fixture by naming it, and a stand-in takes what the real
+# one takes. A test of a whole step sets out all of it, so it may be long.
+"tests/*" = ["ARG", "PLR0915"]
+# ctypes gives what a stand-in's pointer points at as `_obj`.
+"tests/test_gpu.py" = ["SLF001"]
 
 # The program runs only in the Linux image, so it is checked as Linux code
 # wherever mypy runs.
@@ -42,6 +54,14 @@ select = ["E", "F", "I", "N", "UP", "B", "A", "C4", "PTH", "RUF"]
 python_version = "3.14"
 platform = "linux"
 strict = true
+warn_unreachable = true
+enable_error_code = [
+    "exhaustive-match",
+    "ignore-without-code",
+    "possibly-undefined",
+    "redundant-expr",
+    "truthy-bool",
+]
 files = ["src", "tests"]
 mypy_path = ["src", "tests"]
 

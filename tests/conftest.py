@@ -1,20 +1,8 @@
 """Fixtures for running the image the way the harness does, and the contract checks.
 
-The image tests build the image from this checkout (or use the one named by
-`PRIMITIVE_IMAGE`) and start it as an exec step container is started:
-privileged, as root, with no swap, the declared memory and pids limits, one
-CPU, the step's box users, and the step folder at /work. They are skipped
-when Docker is not reachable.
-
-The contract checks use `primitive.schema.json` from `PRIMITIVE_SCHEMA`, or
-from a runner checkout beside this one, when it has the version 6 contract.
-
-Every test gives exec a program's source, which exec compiles itself. The
-in-process tests import the program, which needs Linux, so elsewhere only the image
-tests are collected; those that run programs need root and isolate too, so
-they are skipped elsewhere and run in the privileged test container
-(`tests/Dockerfile`), which one image test starts. The declaration is
-checked by the runner's `check_declaration.py`, in CI.
+The in-process tests import the program, which needs Linux, so elsewhere only the image
+tests are collected; those that run programs need root and isolate too, so they run in
+the privileged test container (`tests/Dockerfile`), which one image test starts.
 """
 
 import json
@@ -52,7 +40,6 @@ collect_ignore = [] if sys.platform == "linux" else ["test_exec.py", "test_progr
 
 @pytest.fixture(scope="session")
 def image() -> str:
-    """The image under test: `PRIMITIVE_IMAGE`, or built from this checkout."""
     if shutil.which("docker") is None:
         pytest.skip("docker is not installed")
     if subprocess.run(["docker", "info"], capture_output=True).returncode != 0:
@@ -69,8 +56,7 @@ def image() -> str:
 @pytest.fixture(scope="session")
 def rootless(image: str) -> bool:
     """Whether the daemon is rootless Docker, where a step's root is
-    already a user namespace's, so exec starts as a step starts it rather
-    than through `USERNS`, and there is no root Docker to refuse."""
+    already a user namespace's, so exec starts without `USERNS`."""
     return "rootless" in docker("info", "--format", "{{json .SecurityOptions}}")
 
 
@@ -90,13 +76,9 @@ def run_image(image: str, rootless: bool, environment_cache: str) -> RunImage:
         root_docker: bool = False,
         flags: list[str] | None = None,
     ) -> dict[str, Any]:
-        """Run the inputs written in `work` through `RUN_DOCUMENT`, under
-        `limits`, the batch's own when not given;
-        `seconds`, when given, gets how long the step container took, from
-        `docker run` to its exit. exec is started through `USERNS` unless
-        `root_docker`, when it meets root Docker's identity user ID map as a
-        step does, or the daemon is `rootless`, when it starts as a step's
-        does. `flags` are more `docker run` flags."""
+        """`seconds`, when given, gets how long the step container took.
+        With `root_docker`, exec meets root Docker's identity user ID map
+        as a step does, instead of starting through `USERNS`."""
         limits = limits or limits_of(work)
         volume = f"{NAME}-test-{secrets.token_hex(4)}"
         docker("volume", "create", volume)
@@ -135,7 +117,6 @@ def run_image(image: str, rootless: bool, environment_cache: str) -> RunImage:
 
 
 def docker(*arguments: str) -> str:
-    """Run one docker command, raising with its error output when it fails."""
     done = subprocess.run(["docker", *arguments], capture_output=True, text=True)
     if done.returncode != 0:
         raise RuntimeError(f"docker {arguments[0]} failed: {done.stderr.strip()}")
@@ -144,7 +125,7 @@ def docker(*arguments: str) -> str:
 
 @pytest.fixture(scope="session")
 def schema() -> dict[str, Any]:
-    """The runner's primitive.schema.json, when it has contract version 6."""
+    """Forge's primitive.schema.json, when it has contract version 6."""
     named = os.environ.get("PRIMITIVE_SCHEMA")
     path = Path(named) if named else SIBLING_SCHEMA
     if not path.is_file():
@@ -297,5 +278,3 @@ def compiled_programs_are_private_to_a_test() -> None:
         from exec.compile import cache
 
         shutil.rmtree(cache.CACHE / "programs", ignore_errors=True)
-        for name in ("programs", "locks", "envs"):
-            (cache.CACHE / name).mkdir(parents=True, exist_ok=True)

@@ -1,10 +1,6 @@
 """Print what the machine's cache holds, for the image tests to compare.
-For each assembled folder, by its name: its fingerprint; every path under
-it, by kind, with a file's SHA-256, whether it is executable, its inode
-and its links, or a link's target; the launchers uv wrote in its `bin/`;
-and its own bytes, those of files with every link inside it. For the
-cache: the bytes of its folders and its store, each file counted once
-however many links it has, and each store entry's. Run in an image,
+A folder's own bytes are those of files with every link inside it; the
+cache's count each file once however many links it has. Run in an image,
 with `/cache` mounted."""
 
 import collections

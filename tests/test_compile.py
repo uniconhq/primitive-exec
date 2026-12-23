@@ -1,11 +1,8 @@
 """Compiling a program's source, in-process: reading the folder, the Python
 zip application, the compile box and the machine's cache.
 
-The tests of reading a folder and of the zip application run anywhere. The
-tests that compile need root and isolate, as a step does, so they are
-skipped elsewhere and run in the privileged test container
-(`tests/Dockerfile`), started by `test_image.py`, where
-`UNICON_TESTS_IN_BOXES` makes a skip a failure.
+The tests that compile need root and isolate, so they run in the privileged
+test container, where `UNICON_TESTS_IN_BOXES` makes a skip a failure.
 """
 
 import contextlib
@@ -32,10 +29,10 @@ from exec.compile import (
     java,
     native,
     notebook,
-    prepare,
     python,
     recipes,
     shared,
+    source_folder,
 )
 from exec.compile.environment import Lock, Toolchain
 from exec.shared import SCHEMA_VERSION, PrimitiveError
@@ -142,7 +139,6 @@ BROKEN = {
 
 
 def make_folder(root: Path, files: dict[str, str]) -> Path:
-    """Write files by path under a folder and return it."""
     for name, text in files.items():
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -157,14 +153,13 @@ def packed(
     does once the check passes, and return the program."""
     folder = make_folder(tmp_path / "folder", files)
     copy = tmp_path / "copy"
-    sources = prepare.prepare((folder,), copy, language, entry)
+    sources = source_folder.prepare((folder,), copy, language, entry)
     program = tmp_path / "program"
     python.write_zip_application(copy, sources, program)
     return program
 
 
 def run_python(program: Path, stdin: str) -> str:
-    """Run a Python program the way exec does and return what it printed."""
     return subprocess.run(
         [sys.executable, "-I", "-B", str(program)],
         input=stdin,
@@ -319,7 +314,7 @@ def test_source_name(name: str, language: str, used: str) -> None:
     """The contestant's file name is kept when it is of one of the
     language's extensions and cannot be read as an option."""
     extensions = recipes.recipe(language).extensions
-    assert prepare.source_name(Path("in") / name, extensions) == used
+    assert source_folder.source_name(Path("in") / name, extensions) == used
 
 
 @pytest.mark.parametrize(
@@ -385,7 +380,7 @@ def test_holds_main(tmp_path: Path, language: str, text: str, holds: bool) -> No
     """A file holds main by the language's own sign of a program's start."""
     path = tmp_path / "source"
     path.write_text(text)
-    assert prepare.holds_main(path, recipes.recipe(language)) is holds
+    assert source_folder.holds_main(path, recipes.recipe(language)) is holds
 
 
 @pytest.mark.parametrize(
@@ -431,7 +426,7 @@ def test_reading_a_source_takes_linear_time(
     path = tmp_path / "source"
     path.write_text(text)
     started = time.monotonic()
-    prepare.holds_main(path, recipes.recipe(language))
+    source_folder.holds_main(path, recipes.recipe(language))
     if language == "java":
         java.java_declarations(text)
     assert time.monotonic() - started < 1
@@ -444,9 +439,11 @@ def test_reading_the_folder_past_its_deadline_is_a_compile_error(
     with a line in the log."""
     folder = make_folder(tmp_path / "folder", {"main.py": "pass\n"})
     with pytest.raises(shared.CompileError) as raised:
-        prepare.prepare((folder,), tmp_path / "copy", "python", None, time.monotonic())
+        source_folder.prepare(
+            (folder,), tmp_path / "copy", "python", None, time.monotonic()
+        )
     assert str(raised.value) == (
-        f"reading the source folder took longer than {prepare.PREPARE_SECONDS}"
+        f"reading the source folder took longer than {source_folder.PREPARE_SECONDS}"
         " seconds and was stopped"
     )
 
@@ -460,11 +457,7 @@ def test_a_folder_that_cannot_be_prepared_compiles_nothing(tmp_path: Path) -> No
         "python",
         None,
         tmp_path / "work",
-        toolchain=Toolchain(
-            tmp_path,
-            bare(),
-            contextlib.ExitStack(),
-        ),
+        toolchain=Toolchain(tmp_path, bare()),
     )
     assert built == build.Built("the source folder holds no files\n", None)
     assert built.outcome == "compile_error"
@@ -475,17 +468,17 @@ def test_folder_files_lists_regular_files_by_sorted_path(tmp_path: Path) -> None
     folder = make_folder(tmp_path / "f", {"b.c": "", "a/z.c": "", "a/b/y.h": ""})
     (folder / "link.c").symlink_to(folder / "b.c")
     (folder / "linked").symlink_to(folder / "a", target_is_directory=True)
-    assert prepare.folder_files(folder) == ["a/b/y.h", "a/z.c", "b.c"]
+    assert source_folder.folder_files(folder) == ["a/b/y.h", "a/z.c", "b.c"]
 
 
 def test_a_folder_of_too_many_files_is_a_compile_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The number of files and folders is bounded before anything is copied."""
-    monkeypatch.setattr(prepare, "FOLDER_LIMIT", 3)
+    monkeypatch.setattr(source_folder, "FOLDER_LIMIT", 3)
     folder = make_folder(tmp_path / "f", {f"{n}.c": "" for n in range(4)})
     with pytest.raises(shared.CompileError, match="more than 3 files and folders"):
-        prepare.folder_files(folder)
+        source_folder.folder_files(folder)
 
 
 @pytest.mark.parametrize(
@@ -494,16 +487,15 @@ def test_a_folder_of_too_many_files_is_a_compile_error(
 )
 def test_entry_path(entry: str, used: str) -> None:
     """The entry is a path relative to the folder."""
-    assert prepare.entry_path(entry, ["src/main.py"]) == used
+    assert source_folder.entry_path(entry, ["src/main.py"]) == used
 
 
 @pytest.mark.parametrize(
     "entry", ["main.py", "/src/main.py", "src/../src/main.py", "src", "."]
 )
 def test_an_entry_not_in_the_folder_is_a_compile_error(entry: str) -> None:
-    """Only a file of the folder can be the entry."""
     with pytest.raises(shared.CompileError, match="is not a file of the program"):
-        prepare.entry_path(entry, ["src/main.py"])
+        source_folder.entry_path(entry, ["src/main.py"])
 
 
 @pytest.mark.parametrize(
@@ -533,7 +525,7 @@ def test_find_entry(
     folder = make_folder(tmp_path / "f", files)
     own = recipes.recipe(language)
     sources = [name for name in files if name.endswith(own.extensions)]
-    assert prepare.find_entry(folder, sorted(sources), own) == entry
+    assert source_folder.find_entry(folder, sorted(sources), own) == entry
 
 
 @pytest.mark.parametrize(
@@ -565,7 +557,7 @@ def test_an_entry_that_is_not_clear_is_a_compile_error(
     own = recipes.recipe(language)
     sources = [name for name in files if name.endswith(own.extensions)]
     with pytest.raises(shared.CompileError, match=message):
-        prepare.find_entry(folder, sorted(sources), own)
+        source_folder.find_entry(folder, sorted(sources), own)
 
 
 @pytest.mark.parametrize(
@@ -599,7 +591,7 @@ def test_an_entry_problem_is_a_compile_error(
     """A wrong or missing entry is the contestant's to fix: the log says how."""
     folder = make_folder(tmp_path / "folder", files)
     with pytest.raises(shared.CompileError) as raised:
-        prepare.prepare((folder,), tmp_path / "copy", "python", entry)
+        source_folder.prepare((folder,), tmp_path / "copy", "python", entry)
     assert str(raised.value).startswith(line)
 
 
@@ -615,7 +607,7 @@ def test_the_items_of_a_program_are_put_in_one_folder(tmp_path: Path) -> None:
     solution.parent.mkdir()
     solution.write_text('if __name__ == "__main__": pass\n')
     copy = tmp_path / "copy"
-    sources = prepare.prepare((solution, harness), copy, "python", "grader.py")
+    sources = source_folder.prepare((solution, harness), copy, "python", "grader.py")
     assert sources.files == ["grader.py", "lib/util.py", "solution.py"]
     assert sources.entry == "grader.py"
     assert (copy / "lib" / "util.py").is_file()
@@ -626,14 +618,13 @@ def test_two_items_holding_the_same_path_are_a_compile_error(tmp_path: Path) -> 
     folder = make_folder(tmp_path / "folder", {"main.py": "", "lib/a.py": ""})
     alone = make_folder(tmp_path / "file", {"main.py": ""}) / "main.py"
     with pytest.raises(shared.CompileError) as raised:
-        prepare.prepare((folder, alone), tmp_path / "copy", "python", None)
+        source_folder.prepare((folder, alone), tmp_path / "copy", "python", None)
     assert str(raised.value) == "two items of the program hold main.py"
 
 
 def test_a_folder_that_cannot_be_copied_is_a_compile_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A folder that cannot be copied is the contestant's."""
 
     def failed(*args: object, **kwargs: object) -> None:
         raise OSError(errno.EACCES, "Permission denied")
@@ -641,7 +632,7 @@ def test_a_folder_that_cannot_be_copied_is_a_compile_error(
     folder = make_folder(tmp_path / "folder", {"a.py": "", "b.py": ""})
     monkeypatch.setattr(shutil, "copyfile", failed)
     with pytest.raises(shared.CompileError) as raised:
-        prepare.prepare((folder,), tmp_path / "copy", "python", "a.py")
+        source_folder.prepare((folder,), tmp_path / "copy", "python", "a.py")
     assert str(raised.value) == (
         "the program could not be copied to compile it: Permission denied"
     )
@@ -651,7 +642,7 @@ def test_a_full_disk_copying_the_folder_or_the_notebook_is_the_steps_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The step's disk is the machine's, so a write it has no room for ends
-    the step, never as the contestant's compile error (#287)."""
+    the step, never as the contestant's compile error."""
 
     def full(*args: object, **kwargs: object) -> None:
         raise OSError(errno.ENOSPC, "No space left on device")
@@ -659,13 +650,13 @@ def test_a_full_disk_copying_the_folder_or_the_notebook_is_the_steps_error(
     folder = make_folder(tmp_path / "folder", {"a.py": "", "b.py": ""})
     monkeypatch.setattr(shutil, "copyfile", full)
     with pytest.raises(PrimitiveError, match="the step's disk is full: No space"):
-        prepare.prepare((folder,), tmp_path / "copy", "python", "a.py")
+        source_folder.prepare((folder,), tmp_path / "copy", "python", "a.py")
     monkeypatch.undo()
     notebook = notebook_of(("code", "print(1)\n"))
     folder = make_folder(tmp_path / "notebook", {"main.ipynb": notebook})
     monkeypatch.setattr(Path, "write_text", full)
     with pytest.raises(PrimitiveError, match="the step's disk is full: No space"):
-        prepare.prepare((folder,), tmp_path / "notebook-copy", "ipynb", None)
+        source_folder.prepare((folder,), tmp_path / "notebook-copy", "ipynb", None)
 
 
 @pytest.mark.parametrize(
@@ -684,7 +675,7 @@ def test_the_one_file_of_a_folder_is_copied_under_the_name_it_compiles_as(
     when it is plain."""
     folder = make_folder(tmp_path / "folder", files)
     language = {"java": "java", "c": "c", "cpp": "cpp"}[named.rsplit(".", 1)[1]]
-    sources = prepare.prepare((folder,), tmp_path / "copy", language, None)
+    sources = source_folder.prepare((folder,), tmp_path / "copy", language, None)
     assert sources.files == sources.sources == [named]
     assert (tmp_path / "copy" / named).is_file()
 
@@ -693,7 +684,7 @@ def test_a_main_beside_the_entry_is_left_out_for_c_and_cpp(tmp_path: Path) -> No
     """A second `main`, a test driver, is not given the compiler."""
     files, entry = FOLDERS["cpp"]
     folder = make_folder(tmp_path / "folder", files)
-    sources = prepare.prepare((folder,), tmp_path / "copy", "cpp", entry)
+    sources = source_folder.prepare((folder,), tmp_path / "copy", "cpp", entry)
     assert sources.sources == ["solution.cpp", "src/twice.cc"]
     assert sources.files == sorted(files)
 
@@ -782,7 +773,7 @@ def test_a_notebook_is_checked_with_the_python_beside_it(tmp_path: Path) -> None
         "notes.txt": "kept\n",
     }
     folder = make_folder(tmp_path / "folder", files)
-    sources = prepare.prepare((folder,), tmp_path / "copy", "ipynb", None)
+    sources = source_folder.prepare((folder,), tmp_path / "copy", "ipynb", None)
     assert sources.sources == ["work/run.ipynb", "work/twice.py"]
     assert run_python(packed(tmp_path / "packed", files, "ipynb"), "4\n") == "8\n"
 
@@ -814,7 +805,7 @@ def test_a_magic_is_a_compile_error_naming_its_cell(
     text = notebook_of(("markdown", "intro"), ("code", cell), ("code", "print(1)"))
     folder = make_folder(tmp_path / "folder", {"run.ipynb": text})
     with pytest.raises(shared.CompileError) as raised:
-        prepare.prepare((folder,), tmp_path / "copy", "ipynb", None)
+        source_folder.prepare((folder,), tmp_path / "copy", "ipynb", None)
     assert str(raised.value) == (
         f"cell 2 of the notebook run.ipynb runs {shown!r}, which only IPython"
         " runs; there is none when the program runs"
@@ -834,7 +825,7 @@ def test_a_percent_or_bang_python_reads_is_no_magic(tmp_path: Path, cell: str) -
     folder = make_folder(
         tmp_path / "folder", {"run.ipynb": notebook_of(("code", cell))}
     )
-    prepare.prepare((folder,), tmp_path / "copy", "ipynb", None)
+    source_folder.prepare((folder,), tmp_path / "copy", "ipynb", None)
 
 
 @pytest.mark.parametrize(
@@ -867,7 +858,7 @@ def test_a_notebook_that_is_not_one_is_a_compile_error(
     never an `error`."""
     folder = make_folder(tmp_path / "folder", {"run.ipynb": text})
     with pytest.raises(shared.CompileError) as raised:
-        prepare.prepare((folder,), tmp_path / "copy", "ipynb", None)
+        source_folder.prepare((folder,), tmp_path / "copy", "ipynb", None)
     assert str(raised.value) == line
 
 
@@ -878,7 +869,7 @@ def test_two_notebooks_need_the_entry_named(tmp_path: Path) -> None:
     }
     folder = make_folder(tmp_path / "folder", files)
     with pytest.raises(shared.CompileError) as raised:
-        prepare.prepare((folder,), tmp_path / "copy", "ipynb", None)
+        source_folder.prepare((folder,), tmp_path / "copy", "ipynb", None)
     assert str(raised.value) == (
         "the entry is not clear: the program holds 2 notebooks; name the"
         " one to run as the entry"
@@ -910,7 +901,7 @@ def test_a_notebook_that_is_not_utf_8_is_a_compile_error(tmp_path: Path) -> None
         notebook_of(("code", "print('x')")).encode() + b"\xff"
     )
     with pytest.raises(shared.CompileError) as raised:
-        prepare.prepare((folder,), tmp_path / "copy", "ipynb", None)
+        source_folder.prepare((folder,), tmp_path / "copy", "ipynb", None)
     assert str(raised.value) == "the notebook run.ipynb is not UTF-8 text"
 
 
@@ -921,7 +912,7 @@ def test_a_notebook_over_32_mb_is_refused_before_it_is_read(
     monkeypatch.setattr(notebook, "BINARY_LIMIT", len(text) - 1)
     folder = make_folder(tmp_path / "folder", {"run.ipynb": text})
     with pytest.raises(shared.CompileError) as raised:
-        prepare.prepare((folder,), tmp_path / "copy", "ipynb", None)
+        source_folder.prepare((folder,), tmp_path / "copy", "ipynb", None)
     assert str(raised.value) == "the notebook run.ipynb is larger than 32 MB"
 
 
@@ -951,7 +942,7 @@ def test_the_cache_key_is_the_compile_and_nothing_else(tmp_path: Path) -> None:
     ) -> str:
         root = tmp_path / str(len(list(tmp_path.iterdir())))
         folder = make_folder(root / "folder", files)
-        sources = prepare.prepare((folder,), root / "copy", "python", entry)
+        sources = source_folder.prepare((folder,), root / "copy", "python", entry)
         return cache.key(
             tools,
             "python",
@@ -983,8 +974,7 @@ def test_a_compile_the_cache_holds_assembles_no_toolchain(
     """A compile found under its key, which the lock's fingerprint makes,
     is taken without assembling the toolchain folder it was compiled in."""
     machine = tmp_path / "cache"
-    for name in ("programs", "locks"):
-        (machine / name).mkdir(parents=True)
+    machine.mkdir()
     monkeypatch.setattr(cache, "CACHE", machine)
     (tmp_path / "toolchain").write_text("tools\n")
     monkeypatch.setattr(cache, "TOOLCHAIN", tmp_path / "toolchain")
@@ -994,10 +984,10 @@ def test_a_compile_the_cache_holds_assembles_no_toolchain(
 
     monkeypatch.setattr(environment, "assembled", unassembled)
     folder = make_folder(tmp_path / "folder", {"main.cpp": "int main() {}\n"})
-    sources = prepare.prepare((folder,), tmp_path / "copy", "cpp", None)
+    sources = source_folder.prepare((folder,), tmp_path / "copy", "cpp", None)
     key = cache.key("tools", "cpp", sources, tmp_path / "copy", "a" * 64, [], None)
-    cache.store(key, "compile_error", "cached log\n", None)
-    toolchain = Toolchain(tmp_path, bare(), contextlib.ExitStack())
+    cache.store_program(key, "compile_error", "cached log\n", None)
+    toolchain = Toolchain(tmp_path, bare())
     built = build.build((folder,), "cpp", None, tmp_path / "work", toolchain=toolchain)
     assert built == build.Built("cached log\n", None)
     assert toolchain.environment is None
@@ -1011,17 +1001,13 @@ def test_a_changed_fingerprint_of_the_same_language_compiles_again(
     a lock of the same fingerprint asking for other packages by name,
     which link the program with other flags."""
     machine = tmp_path / "cache"
-    for name in ("programs", "locks"):
-        (machine / name).mkdir(parents=True)
+    machine.mkdir()
     monkeypatch.setattr(cache, "CACHE", machine)
     (tmp_path / "toolchain").write_text("tools\n")
     monkeypatch.setattr(cache, "TOOLCHAIN", tmp_path / "toolchain")
 
-    @contextlib.contextmanager
-    def assembled(
-        root: Path, lock: environment.Lock
-    ) -> Iterator[environment.Environment]:
-        yield environment.Environment(tmp_path / lock.fingerprint, lock.fingerprint)
+    def assembled(root: Path, lock: environment.Lock) -> Path:
+        return tmp_path / lock.fingerprint
 
     compiled_in: list[Path] = []
 
@@ -1044,7 +1030,7 @@ def test_a_changed_fingerprint_of_the_same_language_compiles_again(
         fingerprint: str, work: str, packages: tuple[str, ...] = ()
     ) -> build.Built:
         lock = bare(fingerprint, packages=[*packages])
-        toolchain = Toolchain(tmp_path, lock, contextlib.ExitStack())
+        toolchain = Toolchain(tmp_path, lock)
         return build.build((folder,), "cpp", None, tmp_path / work, toolchain=toolchain)
 
     assert built("a" * 64, "first").log == f"compiled in {'a' * 64}\n"
@@ -1063,8 +1049,7 @@ def test_a_package_that_does_not_build_is_the_steps_error_and_the_saves_build_er
     assembled once a batch and never cached; a save's packages-only build
     fails as the build's error, with what the package's build printed."""
     machine = tmp_path / "cache"
-    for name in ("programs", "locks"):
-        (machine / name).mkdir(parents=True)
+    machine.mkdir()
     monkeypatch.setattr(cache, "CACHE", machine)
     (tmp_path / "toolchain").write_text("tools\n")
     monkeypatch.setattr(cache, "TOOLCHAIN", tmp_path / "toolchain")
@@ -1076,7 +1061,7 @@ def test_a_package_that_does_not_build_is_the_steps_error_and_the_saves_build_er
 
     monkeypatch.setattr(environment, "assembled", assembled)
     folder = make_folder(tmp_path / "folder", {"main.py": "print(1)\n"})
-    toolchain = Toolchain(tmp_path, bare(), contextlib.ExitStack())
+    toolchain = Toolchain(tmp_path, bare())
 
     for work in ("first", "second"):
         with pytest.raises(environment.BuildError, match="docopt did not build"):
@@ -1085,20 +1070,17 @@ def test_a_package_that_does_not_build_is_the_steps_error_and_the_saves_build_er
         "the package docopt did not build\n", None
     )
     assert tries == ["a" * 64]
-    assert not list((machine / "programs").iterdir())
+    assert not (machine / "programs").exists()
 
 
 def test_a_packages_only_build_is_finished_once_its_toolchain_is_assembled(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    @contextlib.contextmanager
-    def assembled(
-        root: Path, lock: environment.Lock
-    ) -> Iterator[environment.Environment]:
-        yield environment.Environment(tmp_path / lock.fingerprint, lock.fingerprint)
+    def assembled(root: Path, lock: environment.Lock) -> Path:
+        return tmp_path / lock.fingerprint
 
     monkeypatch.setattr(environment, "assembled", assembled)
-    toolchain = Toolchain(tmp_path, bare(), contextlib.ExitStack())
+    toolchain = Toolchain(tmp_path, bare())
 
     built = build.make_ready(toolchain)
 
@@ -1121,15 +1103,12 @@ def boxes(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def machine_cache(boxes: None) -> Iterator[Path]:
-    """The machine's cache at `/cache`, laid out as exec lays it out
-    for a step given one, and removed after."""
-    for name in ("programs", "locks"):
-        (cache.CACHE / name).mkdir(parents=True, exist_ok=True)
+    """The machine's cache at `/cache`, the programs in it removed after."""
+    (cache.CACHE / "programs").mkdir(parents=True, exist_ok=True)
     try:
         yield cache.CACHE
     finally:
-        for name in ("programs", "locks"):
-            shutil.rmtree(cache.CACHE / name)
+        shutil.rmtree(cache.CACHE / "programs")
 
 
 @pytest.fixture
@@ -1179,7 +1158,6 @@ compile environment of its own."""
 
 
 def test_the_log_is_cut_at_its_limit(compile_box: Path, tmp_path: Path) -> None:
-    """A compiler that prints without end leaves a log of bounded size."""
     command = [PYTHON, "-c", "import sys; sys.stdout.write('e' * 300000)"]
     tool = build.run_tool(
         command, compile_box, tmp_path, folder_for("python"), PLAIN, MB
@@ -1192,7 +1170,6 @@ def test_the_log_is_cut_at_its_limit(compile_box: Path, tmp_path: Path) -> None:
 def test_a_compiler_that_runs_too_long_is_stopped(
     compile_box: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Going over the compile time is a failed compile with a note in the log."""
     monkeypatch.setattr(build, "COMPILE_SECONDS", 1)
     command = [
         PYTHON,
@@ -1383,7 +1360,7 @@ def test_a_program_over_the_limit_is_a_compile_error(
 
 
 @pytest.mark.parametrize(
-    "path", ["/etc/passwd", "/cache/locks/x", f"{box.BOX_ROOT}/x", "/work/x"]
+    "path", ["/etc/passwd", "/cache/programs/x", f"{box.BOX_ROOT}/x", "/work/x"]
 )
 def test_the_compiler_cannot_read_outside_its_box(
     machine_cache: Path, tmp_path: Path, path: str
@@ -1391,7 +1368,7 @@ def test_the_compiler_cannot_read_outside_its_box(
     """A source naming a file of the container, the machine's cache, the
     folder every box is made in or the working directory finds nothing
     there, though each is there."""
-    secrets = [machine_cache / "locks" / "x", box.BOX_ROOT / "x"]
+    secrets = [machine_cache / "programs" / "x", box.BOX_ROOT / "x"]
     secrets.append(tmp_path / "x")
     for secret in secrets:
         secret.write_text("secret\n")
@@ -1482,7 +1459,7 @@ def test_a_cached_compile_that_is_not_whole_is_compiled_again(
     assert cache.file_sha256(program) == sha256
 
 
-def test_without_the_cache_the_locked_environment_is_a_fault(
+def test_a_step_without_the_machines_cache_is_a_fault(
     boxes: None,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1496,7 +1473,8 @@ def test_without_the_cache_the_locked_environment_is_a_fault(
     result = json.loads((tmp_path / "outputs.json").read_text())
     assert result == {
         "schema_version": 6,
-        "error": "the environment needs the machine's /cache folder",
+        "error": f"the machine's cache at {tmp_path}/no-cache could not be locked: "
+        "No such file or directory",
     }
 
 
@@ -1507,11 +1485,13 @@ def test_a_compile_stopped_at_a_limit_is_not_cached(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """A busy machine can stop a compile another would finish, so the next
-    step compiles again rather than read the stop from the cache."""
+    step compiles again rather than read the stop from the cache. So little
+    memory stops it at that limit or, reading its own files again and again,
+    at the time limit."""
     monkeypatch.setattr(build, "build_memory_kb", lambda language: 8 * 1024)
     name, text = SOURCES["cpp"]
     outputs = compile_step(tmp_path / "first", {name: text}, "cpp")
-    assert outputs["main-1"]["log"].endswith("MB of memory and was stopped\n")
+    assert outputs["main-1"]["log"].endswith(" and was stopped\n")
     assert list((machine_cache / "programs").iterdir()) == []
     capsys.readouterr()
     compile_step(tmp_path / "second", {name: text}, "cpp")
@@ -1556,7 +1536,7 @@ def test_a_program_that_cannot_be_written_is_a_compile_error_but_on_a_full_disk(
 ) -> None:
     """The folder is the entrant's, so packing or taking its program failing
     is theirs too, but a write the step's disk has no room for is the
-    step's error (#287)."""
+    step's error."""
     raised = OSError(errno.EFBIG, "File too large")
 
     def failed(*args: object) -> None:
@@ -1566,7 +1546,7 @@ def test_a_program_that_cannot_be_written_is_a_compile_error_but_on_a_full_disk(
     monkeypatch.setattr(recipes, "copy_plain", failed)
     name = "main.py" if language == "python" else "main.c"
     folder = make_folder(tmp_path / "folder", {name: "int main() {}\n"})
-    sources = prepare.prepare((folder,), tmp_path / "copy", language, None)
+    sources = source_folder.prepare((folder,), tmp_path / "copy", language, None)
     (tmp_path / "out").mkdir()
     (tmp_path / "out/program").write_bytes(b"program")
 
@@ -1594,7 +1574,7 @@ def test_a_full_disk_anywhere_is_written_as_the_steps_error(
 ) -> None:
     """A write the step's disk has no room for, wherever exec makes it,
     ends the step with its error in `outputs.json`, which the harness
-    takes as a `system_error`, rather than crash exec (#287), what exec
+    takes as a `system_error`, rather than crash exec, what exec
     wrote for the runs removed first to make room for it; any other
     failure of exec's own still crashes it."""
     from exec import main as entry
@@ -1605,6 +1585,7 @@ def test_a_full_disk_anywhere_is_written_as_the_steps_error(
         raise raised
 
     monkeypatch.setattr(entry, "run_batch", failed)
+    monkeypatch.setattr(cache, "exclusive", contextlib.nullcontext)
     (tmp_path / "out/1").mkdir(parents=True)
     (tmp_path / "out/1/output").write_text("a run's output")
     (tmp_path / "compile-left").mkdir()
@@ -1636,7 +1617,7 @@ def test_a_source_over_32_mb_is_refused_before_it_is_read(
         tmp_path / "folder", {"a.c": "int x;\n", "b.c": "int y;\n" * 2}
     )
     with pytest.raises(shared.CompileError) as raised:
-        prepare.prepare((folder,), tmp_path / "copy", "c", None)
+        source_folder.prepare((folder,), tmp_path / "copy", "c", None)
     assert str(raised.value) == "the source file b.c is larger than 32 MB"
 
 

@@ -1,6 +1,5 @@
-"""What a run came to: how it ended, what it left in its outbox, the values a
-program given a manifest wrote there, and the JSON files exec writes.
-"""
+"""What a run came to: how it ended, what it left in its outbox, and the
+values a program given a manifest wrote there."""
 
 import json
 import math
@@ -19,7 +18,6 @@ from exec.shared import outbox_name_ok
 STDOUT = "stdout"
 """The file in a program's copied outbox that holds what it printed."""
 VALUE_LIMIT = 64 * 1024
-"""The most bytes one value's file may hold."""
 DECIMAL = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
 """A number value, as JSON writes one: so `1e-05`, as Python prints a small
 float, is one, and `nan`, `inf` and `0x10` are not."""
@@ -30,7 +28,6 @@ ENDED = {
     "output_limit": "printed or left more than allowed",
     "crashed": "crashed or exited with an error",
 }
-"""How a run that did not finish ended, for `values_error`."""
 FOLDER = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 FILE = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
 
@@ -41,19 +38,15 @@ class ValuesError(Exception):
 
 
 def judge(run: Run, out_of_memory: int | None) -> str:
-    """How a run ended, from what isolate and the box's tmpfs say, in this
-    order.
+    """How a run ended, from what isolate and the box's tmpfs say.
 
     A run the kernel killed for the box's memory is `memory_limit`, though
     isolate reads that as a signal too, and so is one that left its tmpfs no
-    file or folder to give: it was stopped by what its files held, as every
-    one of them takes memory. Then `TO`, isolate's for the CPU time and the
-    wall clock both, is `time_limit`. Then output over its limit is
-    `output_limit`, before the signal, since a run that printed on died of
-    `SIGPIPE` when exec stopped reading. A runtime that ends with its
-    language's `out_of_memory` return code ran out of its heap,
-    `memory_limit`, as a jar does with code 3 and Node by `SIGABRT`. Any
-    other signal or failure is `crashed`, and a clean exit `finished`.
+    file or folder to give, as every one of them takes memory. Output over
+    its limit is checked before the signal, since a run that printed on
+    died of `SIGPIPE` when exec stopped reading. A runtime that ends with
+    its language's `out_of_memory` return code ran out of its heap, as a
+    jar does with code 3 and Node by `SIGABRT`.
     """
     if run.out_of_memory or run.no_inodes:
         return "memory_limit"
@@ -74,9 +67,8 @@ def values(
     manifest: dict[str, Declared],
     stopper: str | None = None,
 ) -> dict[str, object]:
-    """What a program given `manifest` gives of its values: those it wrote
-    in `outbox` when it finished, or else `values_error` saying why none
-    were read, naming `stopper`, the program whose end stopped it, if
+    """The values a program wrote when it finished, or else `values_error`
+    saying why none were read, naming the program whose end stopped it, if
     one did."""
     why = f"was stopped when {stopper} ended" if stopper else ENDED.get(ended)
     if why is not None:
@@ -89,10 +81,7 @@ def values(
 
 def read_values(outbox: Path, manifest: dict[str, Declared]) -> dict[str, object]:
     """Each value `manifest` declares, read from the file of its name at the
-    top of `outbox`, raising `ValuesError` when one does not hold: missing
-    and not optional, not a plain file, over `VALUE_LIMIT`, a number that is
-    not a finite decimal or lies outside its bounds, a text that is not
-    UTF-8 or holds a NUL, or an outcome that is not one of its words.
+    top of `outbox`.
 
     Nothing is read through a link: the box's user owns `/box` and could put
     one in the outbox's place, so it is opened without following one, and
@@ -120,8 +109,6 @@ def read_values(outbox: Path, manifest: dict[str, Declared]) -> dict[str, object
 
 
 def value_file(directory: int, name: str) -> bytes | None:
-    """The file `name` in the outbox open on `directory`, none when there is
-    none."""
     try:
         descriptor = os.open(name, FILE, dir_fd=directory)
     except FileNotFoundError:
@@ -140,7 +127,6 @@ def value_file(directory: int, name: str) -> bytes | None:
 
 
 def read_capped(descriptor: int, limit: int) -> bytes:
-    """Up to `limit` bytes of an open file, read to its end or the limit."""
     chunks: list[bytes] = []
     read = 0
     while read < limit:
@@ -153,8 +139,8 @@ def read_capped(descriptor: int, limit: int) -> bytes:
 
 
 def value_text(name: str, content: bytes) -> str:
-    """One text value: UTF-8 with no NUL, which no text the forge keeps may
-    hold, its trailing newlines left off, as `echo` and `print` add one."""
+    """No text the forge keeps may hold a NUL. Trailing newlines are left
+    off, as `echo` and `print` add one."""
     try:
         text = content.decode("utf-8")
     except UnicodeDecodeError:
@@ -165,7 +151,6 @@ def value_text(name: str, content: bytes) -> str:
 
 
 def value_outcome(name: str, content: bytes, port: Declared) -> str:
-    """One outcome value: a text that is one of the words it lists."""
     word = value_text(name, content)
     if word not in port.outcomes:
         raise ValuesError(
@@ -176,19 +161,16 @@ def value_outcome(name: str, content: bytes, port: Declared) -> str:
 
 
 def value_number(name: str, content: bytes, port: Declared) -> int | float:
-    """One number value: a decimal as JSON writes one, with spaces and
-    newlines around it, finite as a double and within the declared bounds,
-    compared as the decimal written. A whole number is given as one.
-    """
+    """Finite as a double, and compared with the bounds as the decimal
+    written."""
     text = content.strip()
     if not DECIMAL.fullmatch(text.decode("ascii", "replace")):
         raise ValuesError(f"its {name} is {shown_bytes(text)}, not a decimal number")
     try:
         value = Decimal(text.decode("ascii"))
-        finite = math.isfinite(float(value))
     except ArithmeticError:
-        finite = False
-    if not finite:
+        value = Decimal("Infinity")
+    if not math.isfinite(float(value)):
         raise ValuesError(f"its {name} is {shown_bytes(text)}, not a finite number")
     if port.at_least is not None and value < port.at_least:
         raise ValuesError(f"its {name} is {value}, below its least, {port.at_least}")
@@ -198,27 +180,35 @@ def value_number(name: str, content: bytes, port: Declared) -> int | float:
 
 
 def shown_bytes(content: bytes) -> str:
-    """What a run wrote, for an error staff read: quoted, and cut short."""
     text = content[:24].decode("utf-8", "replace")
     return repr(text + "...") if len(content) > 24 else repr(text)
 
 
 def copy_outbox(outbox: Path, target: Path, room: int, files: int) -> bool:
     """Copy into `target` every plain file and folder the program left in
-    `outbox`, its box's processes all gone, and say whether it fit: `room`
-    bytes and `files` files and folders, each under a name an upload may
-    take (`outbox_name_ok`). What does not fit is not copied at all. A
-    `stdout` at its top is left out, as what the program printed takes its
-    place, and so are links, FIFOs and other special files.
+    `outbox`, and say whether it fit. What does not fit is not copied at
+    all. A `stdout` at its top is left out, as what the program printed
+    takes its place.
 
-    Nothing is read through a link: the outbox is opened without following
-    one, as `read_values` opens it, and everything in it through its
-    folder's descriptor. An outbox put out of reach that way is empty.
+    Nothing is read through a link, as in `read_values`. An outbox put out
+    of reach that way is empty.
     """
     try:
         top = os.open(outbox, FOLDER)
     except OSError:
         return True
+    if copied_whole(top, target, room, files):
+        return True
+    for path in target.iterdir():
+        if path.is_dir():
+            shutil.rmtree(path)
+        elif path.name != STDOUT:
+            path.unlink()
+    return False
+
+
+def copied_whole(top: int, target: Path, room: int, files: int) -> bool:
+    """Copy the folder open at `top` until something does not fit."""
     pending = [(top, target)]
     entries = 0
     fits = True
@@ -244,19 +234,10 @@ def copy_outbox(outbox: Path, target: Path, room: int, files: int) -> bool:
     finally:
         for directory, _ in pending:
             os.close(directory)
-    if fits:
-        return True
-    for path in target.iterdir():
-        if path.is_dir():
-            shutil.rmtree(path)
-        elif path.name != STDOUT:
-            path.unlink()
-    return False
+    return fits
 
 
 def listed(directory: int, top: bool) -> list[tuple[str, os.stat_result]]:
-    """The plain files and folders in the folder open on `directory`, in
-    name order, but a `stdout` at the `top`."""
     with os.scandir(directory) as listing:
         names = sorted(entry.name for entry in listing)
     found = []
@@ -270,15 +251,14 @@ def listed(directory: int, top: bool) -> list[tuple[str, os.stat_result]]:
 
 
 def copy_file(directory: int, name: str, copy: Path) -> None:
-    """Copy the file `name` of the folder open on `directory` to `copy`."""
     descriptor = os.open(name, FILE, dir_fd=directory)
     with os.fdopen(descriptor, "rb") as source, copy.open("xb") as stream:
         shutil.copyfileobj(source, stream)
 
 
 def write_json(path: Path, document: Mapping[str, object]) -> None:
-    """Write a JSON file whole: to a temporary name first, then renamed. The
-    temporary file is made afresh, never opened through a link a run left.
+    """Write a JSON file whole. The temporary file is made afresh, never
+    opened through a link a run left.
     """
     partial = path.with_name(path.name + ".partial")
     partial.unlink(missing_ok=True)

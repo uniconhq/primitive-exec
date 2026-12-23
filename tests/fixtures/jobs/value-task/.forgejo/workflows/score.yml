@@ -5,6 +5,9 @@
         required: true
       results:
         required: true
+concurrency:
+  group: ${{ fromJSON(inputs.run).line }}
+  cancel-in-progress: true
 jobs:
   fetch:
     runs-on: ${{ fromJSON(inputs.run).runs_on }}

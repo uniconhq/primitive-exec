@@ -2,9 +2,7 @@
 the entries it links, and refuses a file it copied."""
 
 import asyncio
-import contextlib
 import errno
-import fcntl
 import hashlib
 import io
 import json
@@ -16,11 +14,7 @@ import signal
 import stat
 import sys
 import tarfile
-import tempfile
-import threading
-import time
 import zipfile
-from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -69,8 +63,7 @@ def setup_environment(
     root = tmp_path / "work"
     root.mkdir()
     machine = tmp_path / "cache"
-    for name in ("programs", "envs", "locks"):
-        (machine / name).mkdir(parents=True, exist_ok=True)
+    machine.mkdir()
     monkeypatch.setattr(cache, "CACHE", machine)
     toolchain = tmp_path / "toolchain"
     toolchain.write_text(TOOLS + "\n")
@@ -192,12 +185,10 @@ def make_lock() -> environment.Lock:
 
 
 def store(lock: Path) -> Path:
-    """The package store of the work folder holding `lock`."""
     return lock.parent / "store"
 
 
 def stored(lock: Path, piece: Path) -> Path:
-    """Put `piece` in the package store under its SHA-256, and return it there."""
     digest = hashlib.sha256(piece.read_bytes()).hexdigest()
     store(lock).mkdir(exist_ok=True)
     return Path(shutil.copyfile(piece, store(lock) / digest))
@@ -214,56 +205,49 @@ def held(document: dict[str, Any]) -> dict[str, Any]:
     return found
 
 
-def assembled(
-    root: Path, lock: Path, language: str
-) -> contextlib.AbstractContextManager[environment.Environment]:
+def assembled(root: Path, lock: Path, language: str) -> Path:
     return environment.assembled(root, environment.read_lock(locked(lock), language))
 
 
 def test_a_folder_links_its_files_from_the_store_lists_its_entries_and_is_reused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The folder links each file from the store, and its `ready.json`
-    lists the entries it links; a file of its own is read-only, a linked
-    one keeps the store's mode, and the wheel is handed to uv from its copy
-    in the store, which a second assembly leaves untouched, since uv keys
-    its unpacked copy by the file's inode change time. A second step reuses
-    the folder, its pieces gone."""
+    """A file of its own is read-only, a linked one keeps the store's mode,
+    and the wheel is handed to uv from its copy in the store, which a second
+    assembly leaves untouched, since uv keys its unpacked copy by the file's
+    inode change time."""
     root, lock, wheel, installs = setup_environment(tmp_path, monkeypatch)
     digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
     store = cache.CACHE / "store"
-    with assembled(root, lock, "python") as first:
-        folder = first.folder
-        assert stat.S_IMODE(folder.stat().st_mode) == 0o755
-        listed = json.loads((folder / "ready.json").read_text())
-        entries = [f"conda/{PACKAGE}", f"uv/archive-v0/{ARCHIVE}", f"wheels/{digest}"]
-        assert listed == environment.marker("a" * 64, TOOLS) | {"store": entries}
-        module = folder / SITE / "example/__init__.py"
-        unpacked = store / "uv/archive-v0" / ARCHIVE / "example/__init__.py"
-        assert module.samefile(unpacked)
-        python = store / "conda" / PACKAGE / "bin/python3"
-        assert (folder / "bin/python3").samefile(python)
-        assert stat.S_IMODE(module.stat().st_mode) & 0o200
-        assert not stat.S_IMODE((folder / "etc/python.cfg").stat().st_mode) & 0o222
-        assert stat.S_IMODE((folder / "etc").stat().st_mode) == 0o555
+    folder = assembled(root, lock, "python")
+    assert stat.S_IMODE(folder.stat().st_mode) == 0o755
+    listed = json.loads((folder / "ready.json").read_text())
+    entries = [f"conda/{PACKAGE}", f"uv/archive-v0/{ARCHIVE}", f"wheels/{digest}"]
+    assert listed == environment.marker("a" * 64, TOOLS) | {"store": entries}
+    module = folder / SITE / "example/__init__.py"
+    unpacked = store / "uv/archive-v0" / ARCHIVE / "example/__init__.py"
+    assert module.samefile(unpacked)
+    python = store / "conda" / PACKAGE / "bin/python3"
+    assert (folder / "bin/python3").samefile(python)
+    assert stat.S_IMODE(module.stat().st_mode) & 0o200
+    assert not stat.S_IMODE((folder / "etc/python.cfg").stat().st_mode) & 0o222
+    assert stat.S_IMODE((folder / "etc").stat().st_mode) == 0o555
     stored = store / "wheels" / digest / WHEEL
     assert stored.read_bytes() == wheel.read_bytes()
     assert not stat.S_IMODE(stored.stat().st_mode) & 0o222
     assert [path.name for path in stored.parent.iterdir()] == [WHEEL]
     assert [wheels for _, wheels in installs.wheels] == [[stored]]
     wheel.unlink()
-    with assembled(root, lock, "ipynb") as second:
-        assert second == first
+    assert assembled(root, lock, "ipynb") == folder
     assert len(installs.wheels) == 1
     changed = stored.stat().st_ctime_ns
     cache.TOOLCHAIN.write_text(NEWER + "\n")
-    with assembled(root, lock, "python"):
-        assert stored.stat().st_ctime_ns == changed
+    assembled(root, lock, "python")
+    assert stored.stat().st_ctime_ns == changed
     assert len(installs.wheels) == 2
 
 
 def npm_tarball(path: Path, members: list[tuple[tarfile.TarInfo, bytes]]) -> str:
-    """Write an npm tarball of `members` to `path` and return its SHA-256."""
     with tarfile.open(path, "w:gz") as archive:
         for member, content in members:
             member.size = len(content)
@@ -317,23 +301,22 @@ def test_maven_jars_and_npm_packages_are_placed_from_the_store(
     ]
     lock.write_text(json.dumps(document))
     store = cache.CACHE / "store" / "files"
-    with assembled(root, lock, "python") as found:
-        folder = found.folder
-        assert (folder / "lib/java/lib-1.0.jar").samefile(
-            store / jar_digest / environment.STORED_JAR
-        )
-        placed = folder / "lib/node_modules/a/node_modules/@b/c"
-        assert sorted(path.name for path in placed.rglob("*")) == [
-            "bin",
-            "index.js",
-            "run",
-        ]
-        assert (placed / "index.js").samefile(store / npm_digest / "index.js")
-        assert stat.S_IMODE((placed / "index.js").stat().st_mode) == 0o444
-        assert stat.S_IMODE((placed / "bin/run").stat().st_mode) == 0o555
-        assert stat.S_IMODE((store / npm_digest).stat().st_mode) == 0o555
-        listed = json.loads((folder / "ready.json").read_text())["store"]
-        assert {f"files/{jar_digest}", f"files/{npm_digest}"} <= set(listed)
+    folder = assembled(root, lock, "python")
+    assert (folder / "lib/java/lib-1.0.jar").samefile(
+        store / jar_digest / cache.STORED_JAR
+    )
+    placed = folder / "lib/node_modules/a/node_modules/@b/c"
+    assert sorted(path.name for path in placed.rglob("*")) == [
+        "bin",
+        "index.js",
+        "run",
+    ]
+    assert (placed / "index.js").samefile(store / npm_digest / "index.js")
+    assert stat.S_IMODE((placed / "index.js").stat().st_mode) == 0o444
+    assert stat.S_IMODE((placed / "bin/run").stat().st_mode) == 0o555
+    assert stat.S_IMODE((store / npm_digest).stat().st_mode) == 0o555
+    listed = json.loads((folder / "ready.json").read_text())["store"]
+    assert {f"files/{jar_digest}", f"files/{npm_digest}"} <= set(listed)
     assert not (tmp_path / "escape").exists()
     assert sorted(path.name for path in store.iterdir()) == sorted(
         [jar_digest, npm_digest]
@@ -369,11 +352,8 @@ def test_a_jar_or_npm_package_placed_outside_its_folder_is_refused(
     }
     held(document)["python"][field] = [shape | value]
     lock.write_text(json.dumps(document))
-    with (
-        pytest.raises(PrimitiveError, match=message),
-        assembled(root, lock, "python"),
-    ):
-        pass
+    with pytest.raises(PrimitiveError, match=message):
+        assembled(root, lock, "python")
 
 
 def test_a_stored_wheel_that_is_not_the_wheel_its_name_says_is_copied_again(
@@ -384,60 +364,45 @@ def test_a_stored_wheel_that_is_not_the_wheel_its_name_says_is_copied_again(
     stored = cache.CACHE / "store" / "wheels" / digest / WHEEL
     stored.parent.mkdir(parents=True)
     stored.write_bytes(b"not the wheel")
-    with assembled(root, lock, "python"):
-        assert stored.read_bytes() == wheel.read_bytes()
+    assembled(root, lock, "python")
+    assert stored.read_bytes() == wheel.read_bytes()
     assert [path.name for path in stored.parent.parent.iterdir()] == [digest]
 
 
-def stored_together(
-    root: Path,
-    lock: environment.Lock,
-    monkeypatch: pytest.MonkeyPatch,
-    copy: Any,
-) -> list[object]:
-    """What two steps storing `lock`'s wheels at once each got, the wheels
-    or what was raised, each step's copy written only once both copy."""
-    together = threading.Barrier(2)
-
-    def copied(source: Path, target: Path) -> Path:
-        together.wait(timeout=5)
-        return Path(copy(source, target))
-
-    monkeypatch.setattr(shutil, "copyfile", copied)
-    found: list[object] = []
-
-    def store() -> None:
-        try:
-            fetched = Path(tempfile.mkdtemp(dir=root))
-            found.append(environment.stored_wheels(fetched, lock.pieces, lock.pypi))
-        except Exception as error:
-            found.append(error)
-
-    threads = [threading.Thread(target=store) for _ in range(2)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join(timeout=10)
-    return found
-
-
-def test_two_steps_storing_one_wheel_at_once_both_take_one_whole_copy(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("left", [[], ["a.whl", "b.whl"]])
+def test_a_built_wheels_entry_without_exactly_one_wheel_is_built_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, left: list[str]
 ) -> None:
-    """The store's lock is only shared, so two steps, as of two exec lines
-    or two slots, may store one wheel at once: both take it, from the one
-    copy linked first, and neither fails or removes the other's."""
-    root, lock, wheel, _ = setup_environment(tmp_path, monkeypatch)
-    read = environment.read_lock(locked(lock), "python")
-    digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
-    stored = cache.CACHE / "store" / "wheels" / digest / WHEEL
-    copy = shutil.copyfile
-    for _ in range(20):
-        cache.discard(stored.parent)
-        found = stored_together(root, read, monkeypatch, copy)
-        assert found == [[stored], [stored]]
-        assert stored.read_bytes() == wheel.read_bytes()
-        assert [path.name for path in stored.parent.iterdir()] == [WHEEL]
+    """An environment made from an entry with no wheel would lack the package,
+    and nothing would say so."""
+    from exec.compile import sdist
+
+    monkeypatch.setattr(cache, "CACHE", tmp_path / "cache")
+    source = tmp_path / "source"
+    source.write_bytes(b"source")
+    digest = hashlib.sha256(b"source").hexdigest()
+    piece = {"sha256": digest, "file_name": "a-1.tar.gz", "size": 6}
+    lock = replace(make_lock(), pieces={digest: source.as_uri()}, sdists=[piece])
+    built = tmp_path / "a-1-py3-none-any.whl"
+    built.write_bytes(b"wheel")
+    builds: list[Path] = []
+
+    def build_wheel(source: Path, *_: object) -> Path:
+        builds.append(source)
+        return built
+
+    monkeypatch.setattr(sdist, "build_wheel", build_wheel)
+
+    def wheels() -> list[Path]:
+        return sdist.built_wheels(tmp_path, lock, tmp_path, TOOLS)
+
+    (wheel,) = wheels()
+    assert wheels() == [wheel] and len(builds) == 1
+    wheel.unlink()
+    for name in left:
+        (wheel.parent / name).touch()
+    assert wheels() == [wheel] and len(builds) == 2
+    assert wheel.read_bytes() == b"wheel"
 
 
 def test_two_packages_installing_one_file_are_refused(
@@ -460,41 +425,7 @@ def test_two_packages_installing_one_file_are_refused(
         PrimitiveError,
         match=f"{PACKAGE} and example-1.0.dist-info, install the same file bin/python3",
     ):
-        with assembled(root, lock, "python"):
-            pytest.fail("a folder two packages claim a file of is not assembled")
-
-
-def test_the_store_lock_is_held_shared_while_a_folder_is_assembled(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Eviction frees no store entry while `locks/store.lock` is held,
-    and an entry unpacked for a folder is listed nowhere until the folder
-    is whole, so the lock is held shared while the folder is assembled and
-    released once it is."""
-    root, lock, _, installs = setup_environment(tmp_path, monkeypatch)
-    path = cache.CACHE / "locks" / "store.lock"
-    seen: list[str] = []
-    install = environment.install_wheels
-
-    def tried(prefix: Path, wheels: list[Path]) -> None:
-        install(prefix, wheels)
-        descriptor = os.open(path, os.O_RDONLY)
-        try:
-            with pytest.raises(BlockingIOError):
-                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            seen.append("shared")
-        finally:
-            os.close(descriptor)
-
-    monkeypatch.setattr(environment, "install_wheels", tried)
-    with assembled(root, lock, "python"):
-        descriptor = os.open(path, os.O_RDONLY)
-        try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        finally:
-            os.close(descriptor)
-    assert seen == ["shared"] and len(installs.wheels) == 1
+        assembled(root, lock, "python")
 
 
 def test_a_file_copied_rather_than_linked_fails_the_assembly_by_name(
@@ -506,8 +437,7 @@ def test_a_file_copied_rather_than_linked_fails_the_assembly_by_name(
     root, lock, _, installs = setup_environment(tmp_path, monkeypatch)
     installs.copy = True
     with pytest.raises(PrimitiveError, match="bin/python3 was copied rather than"):
-        with assembled(root, lock, "python"):
-            pytest.fail("a folder of copies is not assembled")
+        assembled(root, lock, "python")
     assert list((cache.CACHE / "envs").iterdir()) == []
 
 
@@ -519,8 +449,8 @@ def test_the_build_goes_through_env_and_where_it_cannot_the_step_fails(
     cannot be made, the step fails, saying so, and nothing is assembled."""
     root, lock, _, installs = setup_environment(tmp_path, monkeypatch)
     link = environment.ENV
-    with assembled(root, lock, "python") as made:
-        assert (made.folder / "etc/python.cfg").read_text() == f"prefix={link}\n"
+    made = assembled(root, lock, "python")
+    assert (made / "etc/python.cfg").read_text() == f"prefix={link}\n"
     assert [prefix for prefix, _ in installs.wheels] == [link]
     assert not link.exists() and not link.is_symlink()
     monkeypatch.setattr(environment, "ENV", tmp_path / "missing" / "env")
@@ -529,12 +459,9 @@ def test_the_build_goes_through_env_and_where_it_cannot_the_step_fails(
         PrimitiveError,
         match=r"could not link .*/missing/env to .*: No such file or directory$",
     ):
-        with assembled(root, lock, "python"):
-            pytest.fail("nothing is assembled without /env")
+        assembled(root, lock, "python")
     assert len(installs.wheels) == 1
-    assert [each.name for each in (cache.CACHE / "envs").iterdir()] == [
-        made.folder.name
-    ]
+    assert [each.name for each in (cache.CACHE / "envs").iterdir()] == [made.name]
 
 
 def test_conda_installs_in_a_child_process_that_frees_its_memory(
@@ -618,8 +545,7 @@ def test_an_installed_link_out_of_the_folder_is_refused(
 
     monkeypatch.setattr(environment, "install_wheels", escaping)
     with pytest.raises(PrimitiveError, match="links outside its environment"):
-        with assembled(root, lock, "python"):
-            pytest.fail("a folder that links out is not assembled")
+        assembled(root, lock, "python")
 
 
 def test_a_folder_is_ready_only_with_its_fingerprint_prefix_and_toolchain_line(
@@ -635,50 +561,34 @@ def test_a_folder_is_ready_only_with_its_fingerprint_prefix_and_toolchain_line(
     assert not environment.ready(tmp_path, "a" * 64, TOOLS)
 
 
-def test_two_toolchain_lines_give_two_folders_and_neither_waits_on_the_other(
+def test_two_toolchain_lines_give_two_folders(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A folder is named by the lock's fingerprint and the toolchain line,
-    so an exec of another line assembles a folder of its own while the
-    first's is held or being assembled, and each keeps its own (#572)."""
+    so an exec of another line assembles a folder of its own and leaves the
+    first's."""
     root, lock, _, _ = setup_environment(tmp_path, monkeypatch)
-    with assembled(root, lock, "python") as first:
-        assert first.folder.name == f"{'a' * 64}-{TOOLS}"
-        marker = json.loads((first.folder / "ready.json").read_text())
-        assert marker.items() >= environment.marker("a" * 64, TOOLS).items()
-        inode = first.folder.stat().st_ino
+    first = assembled(root, lock, "python")
+    inode = first.stat().st_ino
     cache.TOOLCHAIN.write_text(NEWER + "\n")
-    found: list[Path] = []
-
-    def other() -> None:
-        with assembled(root, lock, "python") as second:
-            found.append(second.folder)
-
-    with cache.locked(first.folder.name, kind="envs"):
-        waiting = threading.Thread(target=other, daemon=True)
-        waiting.start()
-        waiting.join(timeout=5)
-        assert not waiting.is_alive(), "the other line waited on the first's lock"
-    (second,) = found
-    assert second.name == f"{'a' * 64}-{NEWER}"
-    marker = json.loads((second / "ready.json").read_text())
-    assert marker.items() >= environment.marker("a" * 64, NEWER).items()
-    assert first.folder.stat().st_ino == inode
-    assert sorted(path.name for path in (cache.CACHE / "envs").iterdir()) == sorted(
-        [first.folder.name, second.name]
-    )
+    second = assembled(root, lock, "python")
+    for folder, line in ((first, TOOLS), (second, NEWER)):
+        assert folder.name == f"{'a' * 64}-{line}"
+        marker = json.loads((folder / "ready.json").read_text())
+        assert marker.items() >= environment.marker("a" * 64, line).items()
+    assert first.stat().st_ino == inode
+    assert set((cache.CACHE / "envs").iterdir()) == {first, second}
 
 
 def test_a_toolchain_line_that_is_not_a_sha256_is_a_named_step_fault(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The sweep discards a folder whose name is not two SHA-256s, so an
-    image whose line is not one assembles none."""
+    """An image whose line is not one was built wrong, and could share a
+    folder with another that assembles differently."""
     root, lock, _, _ = setup_environment(tmp_path, monkeypatch)
     cache.TOOLCHAIN.write_text("tools\n")
     with pytest.raises(PrimitiveError, match="is not a SHA-256"):
-        with assembled(root, lock, "python"):
-            pytest.fail("a folder cannot be named by this line")
+        assembled(root, lock, "python")
 
 
 def test_a_wrong_or_missing_piece_is_a_primitive_fault(
@@ -689,51 +599,13 @@ def test_a_wrong_or_missing_piece_is_a_primitive_fault(
     root, lock, wheel, _ = setup_environment(tmp_path, monkeypatch)
     wheel.write_bytes(b"not the wheel")
     with pytest.raises(PrimitiveError, match="does not match"):
-        with assembled(root, lock, "python"):
-            pytest.fail("an environment with wrong bytes cannot run")
+        assembled(root, lock, "python")
     wheel.unlink()
     with pytest.raises(
         PrimitiveError, match=r"piece [0-9a-f]{64} could not be fetched"
     ):
-        with assembled(root, lock, "python"):
-            pytest.fail("an environment with missing bytes cannot run")
+        assembled(root, lock, "python")
     assert list(root.glob("pieces-*")) == []
-
-
-def test_a_step_that_finds_the_folder_unready_never_queues_behind_its_readers(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A step that found the folder not ready, while another holds its
-    shared lock, does not wait for the exclusive lock, where the steps that
-    take the shared lock after it would go first, but looks again and takes
-    the folder once it is ready."""
-    root, lock, _, _ = setup_environment(tmp_path, monkeypatch)
-    monkeypatch.setattr(environment, "RETRY_SECONDS", 0.01)
-
-    def refused(*_: object) -> None:
-        raise AssertionError("the folder was assembled a second time")
-
-    monkeypatch.setattr(environment, "construct", refused)
-    fingerprint = "a" * 64
-    folder = cache.CACHE / "envs" / f"{fingerprint}-{TOOLS}"
-    taken: list[Path] = []
-
-    def assemble() -> None:
-        with assembled(root, lock, "python") as found:
-            taken.append(found.folder)
-
-    with cache.locked(folder.name, kind="envs", shared=True):
-        waiting = threading.Thread(target=assemble, daemon=True)
-        waiting.start()
-        time.sleep(0.1)
-        assert waiting.is_alive()
-        folder.mkdir()
-        (folder / "ready.json").write_text(
-            json.dumps(environment.marker(fingerprint, TOOLS))
-        )
-        waiting.join(timeout=5)
-        assert not waiting.is_alive(), "the step waited behind the shared lock"
-    assert taken == [folder]
 
 
 @pytest.mark.parametrize(
@@ -770,8 +642,7 @@ def test_a_lock_of_the_wrong_shape_is_a_named_step_fault(
     spoil(document)
     lock.write_text(json.dumps(document))
     with pytest.raises(PrimitiveError, match="lock could not be read"):
-        with assembled(root, lock, "python"):
-            pytest.fail("a lock of the wrong shape cannot be assembled")
+        assembled(root, lock, "python")
 
 
 def test_a_rust_lock_names_its_edition(
@@ -870,8 +741,10 @@ def test_a_malformed_conda_record_is_a_named_step_fault(tmp_path: Path) -> None:
         )
 
 
-def test_two_programs_share_one_held_environment_lock(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_two_programs_of_one_set_assemble_its_toolchain_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     from exec import inputs, programs
     from exec.compile.build import Built
@@ -887,22 +760,6 @@ def test_two_programs_share_one_held_environment_lock(
         return Built("refused", None)
 
     monkeypatch.setattr(programs, "build", refused)
-    held: set[str] = set()
-    real = cache.locked
-
-    @contextlib.contextmanager
-    def checked(
-        key: str, *, kind: str = "programs", shared: bool = False, wait: bool = True
-    ) -> Iterator[None]:
-        assert key not in held, "the step would wait on its own environment lock"
-        held.add(key)
-        try:
-            with real(key, kind=kind, shared=shared, wait=wait):
-                yield
-        finally:
-            held.remove(key)
-
-    monkeypatch.setattr(cache, "locked", checked)
     item = inputs.Item(
         run="main",
         number=1,
@@ -915,7 +772,9 @@ def test_two_programs_share_one_held_environment_lock(
     )
     outputs = programs.run_batch(root, [item])[0]["outputs"]
     assert isinstance(outputs, dict) and outputs["outcome"] == "compile_error"
-    assert not held
+    said = capsys.readouterr().err
+    assert said.count("exec: assembled environment") == 1
+    assert "exec: reused" not in said
 
 
 @pytest.mark.parametrize(
@@ -987,7 +846,7 @@ def test_a_cached_compile_assembles_the_toolchain_only_for_a_box_that_needs_it(
     programs.run_batch(root, [item])
     (found,) = folders
     assert (found is not None) == assembles
-    assert [path.name for path in (cache.CACHE / "envs").iterdir()] == (
+    assert [path.name for path in (cache.CACHE / "envs").glob("*")] == (
         [f"{'a' * 64}-{TOOLS}"] if assembles else []
     )
 

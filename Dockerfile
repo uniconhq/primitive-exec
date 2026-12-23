@@ -1,11 +1,7 @@
-# The exec primitive, ghcr.io/uniconhq/primitive-exec, and the one image every
-# grading job runs in: the runner's job container, named by its label, run as
-# root. git and git-lfs for the checkouts, node for the standard actions, curl
-# for score.yml's fetch, and exec, whose command takes the step folder, lays
-# out the step from the job's environment, and writes outputs.json and each
-# run's output under out/. Each run goes in an isolate box of its own, so the
-# container runs as root and privileged. exec refuses root Docker unless
-# UNICON_DEV_ROOT_DOCKER=1, which only a dev stack sets.
+# The exec primitive and the one image every grading job runs in. git and
+# git-lfs for the checkouts, node for the standard actions, curl for
+# score.yml's fetch. Each run goes in an isolate box of its own, so the
+# container runs as root and privileged.
 
 # Every stage is python:3.14-slim (Debian 13), pulled 2026-09-13, pinned by
 # one digest, so isolate links the libraries the final stage has. Change
@@ -14,12 +10,8 @@
 FROM python:3.14-slim@sha256:cad9a2c871761c413caa6fdd6441c783451e740a48aaeba60ae62a8b53525ef6 AS isolate
 
 # isolate 2.7 (https://github.com/ioi/isolate), built unpatched from its tag's
-# commit and refused at any other, installed as its own `make install` does:
-# the setuid /usr/local/bin/isolate and its configuration file, which exec
-# writes at the step's start. Beside it, our box launcher,
-# src/box-launch.c, linked statically: exec runs every program in a box
-# through it, and it refuses the keyring, inotify and fanotify calls isolate's
-# own filter leaves, before it runs the program (see the file).
+# commit and refused at any other. Beside it, our box launcher,
+# src/box-launch.c, linked statically (see the file).
 ARG ISOLATE_COMMIT=8f185bb37f3f23e29b33b0c7727c91c13429abe3
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends ca-certificates git gcc make \
@@ -74,8 +66,7 @@ COPY --from=installer /rattler/ /usr/local/lib/unicon-exec/
 COPY --from=isolate /out/ /
 
 # exec's package goes in a folder of its own outside site-packages, so nothing
-# else imports it, compiled at build so no step writes bytecode beside it;
-# /usr/local/bin/exec puts that folder on its path and runs it.
+# else imports it, compiled at build so no step writes bytecode beside it.
 COPY src/exec/ /usr/local/lib/unicon-exec/exec/
 RUN python3 -m compileall -q /usr/local/lib/unicon-exec
 COPY --chmod=0755 src/command.py /usr/local/bin/exec
@@ -83,13 +74,10 @@ COPY --chmod=0755 src/command.py /usr/local/bin/exec
 COPY primitive.yaml /usr/local/lib/unicon-exec/primitive.yaml
 
 # The toolchain line, part of every compiled program's key and every
-# environment's folder name in the machine's cache: the installed packages
-# and their versions, the interpreter, and every file under
-# /usr/local/lib/unicon-exec, exec's own and its packages', so two images
-# that would compile or assemble differently never share a program or an
-# environment. The bytecode compileall wrote holds the time it was written,
-# and the line's own file is made as the line is written, so both are left
-# out.
+# environment's folder name in the machine's cache, so two images that would
+# compile or assemble differently never share a program or an environment.
+# The bytecode compileall wrote holds the time it was written, and the line's
+# own file is made as the line is written, so both are left out.
 RUN { dpkg-query -W; python3 -VV; \
       find /usr/local/lib/unicon-exec -type f ! -path '*/__pycache__/*' \
         ! -path /usr/local/lib/unicon-exec/toolchain -print0 \

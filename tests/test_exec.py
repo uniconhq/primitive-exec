@@ -1,12 +1,10 @@
 """The program's own logic, in-process.
 
-The tests of its logic run anywhere. The tests that run programs need root
-and isolate, in a privileged container entered through `userns.py`, so exec
-makes its boxes as it does in a step: they are skipped elsewhere, and
-`test_image.py` runs them in the test container `tests/Dockerfile` builds
-on the image. The runs use Python binaries on the image's interpreter.
+The tests that run programs need root and isolate, so they run in the test
+container `tests/Dockerfile` builds on the image.
 """
 
+import contextlib
 import errno
 import json
 import os
@@ -25,7 +23,7 @@ from typing import Any
 import pytest
 
 from exec import box, inputs, programs, report, shared
-from exec.compile import recipes
+from exec.compile import cache, recipes
 from exec.compile.build import Built
 from exec.compile.environment import LockedSet, Toolchain
 from support import (
@@ -70,7 +68,6 @@ def boxes(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def run(boxes: None, tmp_path: Path) -> Any:
-    """Run the program over a batch of the test program's cases."""
     binary = PROGRAM
 
     def batch(items: list[tuple[str, str]], **options: Any) -> dict[str, Any]:
@@ -123,7 +120,6 @@ def test_the_time_limits_each_given_alone_both_or_neither(
 
 
 def program_ports(form: str) -> dict[str, Any]:
-    """The ports one program of `form` takes."""
     ports: dict[str, Any] = declaration(form)["inputs"]
     return ports["programs"]["inputs"] if form == "programs" else ports
 
@@ -207,7 +203,7 @@ def test_the_declaration_gives_each_word_of_ended_and_outcome_a_colour() -> None
     """`ended` is an outcome port of exactly the words `judge` gives; the
     step's `outcome` is `finished`, `unfinished` or `compile_error`, and
     the other forms' `finished` or `compile_error`. Each word has a colour,
-    one the runner's schema lists."""
+    one the primitive schema lists."""
     ended = {report.judge(make_run(**changes), code) for changes, code, _ in JUDGED}
     outputs = declaration()["outputs"]
     assert outputs["ended"]["type"] == "outcome"
@@ -289,7 +285,6 @@ def written(work: Path, **changed: Any) -> list[tuple[str, dict[str, Any]]]:
 
 
 def step_error(work: Path) -> str:
-    """The step's error, run over the job written in `work`."""
     assert stepped(work) == 0
     result = json.loads((work / "outputs.json").read_text())
     assert set(result) == {"schema_version", "error"}
@@ -870,9 +865,62 @@ def read_outside_the_step(path: Path) -> None:
         reader.rmdir()
 
 
+def pages_reclaimed() -> int:
+    """How many pages `kswapd` has taken back since boot. The kernel runs it
+    when the whole machine is short of free memory; a cgroup at its limit,
+    such as the step's, loses its pages without it."""
+    text = Path("/proc/vmstat").read_text()
+    return int(dict(line.split() for line in text.splitlines())["pgsteal_kswapd"])
+
+
+@pytest.fixture
+def counts_lines(boxes: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Have every program be `wc`, which reads its whole input and runs from
+    files too small to matter. A Python program's box is also charged for the
+    interpreter's own files when the kernel has dropped them, 8 MB and more,
+    which would read here as its data."""
+    command = ["/usr/bin/wc", "-l", f"{box.DATA}/input"]
+    monkeypatch.setattr(programs.Compiled, "command", lambda *_: command)
+
+
+def write_large_input(path: Path, megabytes: int) -> int:
+    """Write `megabytes` of random bytes to `path` and to disk, out of the
+    page cache, and return how many lines they are."""
+    lines = 0
+    with path.open("wb") as stream:
+        for _ in range(megabytes):
+            block = os.urandom(2**20)
+            lines += block.count(b"\n")
+            stream.write(block)
+        stream.flush()
+        os.fsync(stream.fileno())
+        os.posix_fadvise(stream.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+    return lines
+
+
+def check_data_not_charged(work: Path, lines: dict[str, int], reclaimed: int) -> None:
+    """Each run in `lines` read its whole input and was charged no more than
+    `main-base`, but for 8 MB. `reclaimed` is `pages_reclaimed()` from before
+    the step: exec cannot keep data in the cache of a machine short of memory,
+    so there a run charged for it is a skip."""
+    outputs = by_run(json.loads((work / "outputs.json").read_text()))
+    base = outputs["main-base"]["memory_kb"]
+    for run, count in lines.items():
+        assert outputs[run]["ended"] == "finished"
+        assert printed(work, outputs[run]) == f"{count} {box.DATA}/input\n"
+        memory = outputs[run]["memory_kb"]
+        over = memory >= base + 8 * 1024
+        if over and (taken := pages_reclaimed() - reclaimed):
+            pytest.skip(
+                "the machine ran short of free memory during the step: the kernel "
+                f"took {taken} pages back, and {run} took {memory} KB, not {base}"
+            )
+        assert not over, (run, memory, base)
+
+
 @pytest.mark.parametrize("cached", [False, True], ids=["cold", "cached"])
 def test_reading_a_large_input_is_not_charged_to_the_box(
-    run: Any, tmp_path: Path, cached: bool
+    counts_lines: None, tmp_path: Path, cached: bool
 ) -> None:
     """A program that reads a 200 MB input and holds little is not charged
     the file's page cache, whether the file was on disk only or in memory
@@ -880,53 +928,42 @@ def test_reading_a_large_input_is_not_charged_to_the_box(
     box finds it in the cache. In memory already means read by another process
     in a cgroup of its own beside the step's, as a job's checkout is."""
     work = tmp_path / "work"
-    binary = PROGRAM
     items = [("main-base", "double\n21\n"), ("main-read", "")]
-    batch_inputs(work, binary, items, cpu_time_limit=5, memory_limit=64)
-    with (work / TASK / "3" / "data" / "input").open("wb") as stream:
-        stream.write(b"read-input\n")
-        for _ in range(200):
-            stream.write(os.urandom(2**20))
-        stream.flush()
-        os.fsync(stream.fileno())
-        if cached:
-            read_outside_the_step(work / TASK / "3" / "data" / "input")
-        else:
-            os.posix_fadvise(stream.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+    batch_inputs(work, PROGRAM, items, cpu_time_limit=5, memory_limit=64)
+    large = work / TASK / "3" / "data" / "input"
+    lines = write_large_input(large, 200)
+    if cached:
+        read_outside_the_step(large)
+    reclaimed = pages_reclaimed()
     stepped(work)
-    outputs = by_run(json.loads((work / "outputs.json").read_text()))
-    read, base = outputs["main-read"], outputs["main-base"]
-    assert read["ended"] == "finished"
-    assert printed(work, read) == "read 200\n"
-    assert read["memory_kb"] < base["memory_kb"] + 8 * 1024
+    check_data_not_charged(work, {"main-read": lines}, reclaimed)
 
 
+@pytest.mark.parametrize(
+    "sizes", [(160, 160, 160), (400,)], ids=["together", "one-item"]
+)
 def test_the_data_of_each_item_is_read_just_before_its_box(
-    boxes: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    counts_lines: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    sizes: tuple[int, ...],
 ) -> None:
-    """Items whose data together pass the step's memory: each item's data is
-    read just before its own box, so the step's cap never drops one item's
-    pages before its box reads them, and no box is charged its data."""
+    """Items whose data pass the step's memory, together or one item's alone:
+    each item's data is read just before its own box, outside the step's
+    cgroup, so the step's cap never drops one item's pages before its box
+    reads them, and no box is charged its data."""
     monkeypatch.setenv(box.STEP_MEMORY_VARIABLE, "384")
     work = tmp_path / "work"
-    reads = [f"main-read-{n}" for n in range(3)]
+    reads = [f"main-read-{n}" for n in range(len(sizes))]
     items = [("main-base", "double\n21\n"), *((run, "") for run in reads)]
     batch_inputs(work, PROGRAM, items, cpu_time_limit=5, memory_limit=64)
-    for number in (3, 4, 5):
-        with (work / TASK / str(number) / "data" / "input").open("wb") as stream:
-            stream.write(b"read-input\n")
-            for _ in range(160):
-                stream.write(os.urandom(2**20))
-            stream.flush()
-            os.fsync(stream.fileno())
-            os.posix_fadvise(stream.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+    lines = {
+        run: write_large_input(work / TASK / str(number) / "data" / "input", size)
+        for number, (run, size) in enumerate(zip(reads, sizes, strict=True), start=3)
+    }
+    reclaimed = pages_reclaimed()
     stepped(work)
-    outputs = by_run(json.loads((work / "outputs.json").read_text()))
-    base = outputs["main-base"]["memory_kb"]
-    for run in reads:
-        assert outputs[run]["ended"] == "finished"
-        assert printed(work, outputs[run]) == "read 160\n"
-        assert outputs[run]["memory_kb"] < base + 8 * 1024, run
+    check_data_not_charged(work, lines, reclaimed)
 
 
 def test_a_native_binary_the_kernel_will_not_run_crashes(
@@ -1215,6 +1252,7 @@ def exec_apart(work: Path, users: str, group: str) -> int:
     child = os.fork()
     if child:
         return child
+    ended = 1
     try:
         (cgroup / "cgroup.procs").write_text(str(os.getpid()))
         os.unshare(os.CLONE_NEWNS | os.CLONE_NEWCGROUP)
@@ -1228,10 +1266,44 @@ def exec_apart(work: Path, users: str, group: str) -> int:
             box.mount("tmpfs", Path(folder), "tmpfs", 0, "mode=0755")
         os.environ[box.BOX_USERS_VARIABLE] = users
         stepped(work)
+        ended = 0
     except BaseException:
         traceback.print_exc()
-        os._exit(1)
-    os._exit(0)
+        raise
+    finally:
+        os._exit(ended)
+
+
+def run_at_once(works: list[Path], users: tuple[str, str]) -> None:
+    children = [
+        exec_apart(work, given, f"apart-{number}")
+        for number, (work, given) in enumerate(zip(works, users, strict=True))
+    ]
+    for child in children:
+        assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 0
+    for number in range(len(works)):
+        cgroup = box.CGROUP / f"apart-{number}"
+        for inner in ("step/isolate", "step/main", "step", "wipe", "data"):
+            (cgroup / inner).rmdir()
+        cgroup.rmdir()
+
+
+def test_two_steps_of_one_machine_take_turns(boxes: None, tmp_path: Path) -> None:
+    """A step has the machine's cache until its last program has ended, so no
+    other changes the environment the program runs on."""
+    box.set_up_step(box.box_users(), box.step_memory_kb())
+    text = "import time\nprint(time.time())\ntime.sleep(1)\nprint(time.time())\n"
+    works = [tmp_path / f"work-{number}" for number in range(2)]
+    for work in works:
+        batch_inputs(work, text, [("main-1", "")])
+    run_at_once(works, ("60000-60000", "60100-60100"))
+    spans = []
+    for work in works:
+        outputs = by_run(json.loads((work / "outputs.json").read_text()))["main-1"]
+        started, ended = map(float, printed(work, outputs).split())
+        spans.append((started, ended))
+    first, second = sorted(spans)
+    assert first[1] <= second[0]
 
 
 @pytest.mark.parametrize(
@@ -1250,8 +1322,8 @@ def test_two_steps_at_once_share_a_process_count_only_on_the_same_users(
     namespace, every step of one rootless Docker, so two steps given
     distinct box users each fork up to their limit at once, and two given
     the same one share it."""
-    # Eviction takes turns, so it would start the steps apart.
-    monkeypatch.setattr("exec.main.tidy", lambda: None)
+    # Steps of one machine take turns with its cache.
+    monkeypatch.setattr(cache, "exclusive", contextlib.nullcontext)
     box.set_up_step(box.box_users(), box.step_memory_kb())
     binary = PROGRAM
     works = []
@@ -1259,21 +1331,11 @@ def test_two_steps_at_once_share_a_process_count_only_on_the_same_users(
         work = tmp_path / f"work-{number}"
         batch_inputs(work, binary, [("main-1", "fork-hold\n")], cpu_time_limit=2)
         works.append(work)
-    children = [
-        exec_apart(work, given, f"apart-{number}")
-        for number, (work, given) in enumerate(zip(works, users, strict=True))
-    ]
-    for child in children:
-        assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 0
+    run_at_once(works, users)
     forked = []
     for work in works:
         outputs = by_run(json.loads((work / "outputs.json").read_text()))["main-1"]
         forked.append(int(printed(work, outputs).split()[1]))
-    for number in range(2):
-        cgroup = box.CGROUP / f"apart-{number}"
-        for inner in ("step/isolate", "step/main", "step", "wipe"):
-            (cgroup / inner).rmdir()
-        cgroup.rmdir()
     if apart:
         assert min(forked) >= recipes.PROCESSES - 8, forked
     else:
@@ -1539,7 +1601,6 @@ def test_a_manifest_it_cannot_use_is_an_error(
 
 
 def write_outbox(folder: Path, files: dict[str, bytes]) -> Path:
-    """An outbox holding `files`, by name."""
     folder.mkdir(exist_ok=True)
     for name, content in files.items():
         (folder / name).write_bytes(content)

@@ -47,7 +47,7 @@ A program given a manifest declares values under `values:`, each read
 from the file of its name at the top of its outbox: a `number`, a `text`,
 or an `outcome`, one word of those it lists, each with a colour, such as
 `{type: outcome, outcomes: {accepted: green, wrong_answer: red}}`, the
-colours those of the runner schema's `$defs/colour`. They are read only
+colours those of the primitive schema's `$defs/colour`. They are read only
 when it finished; otherwise, or when one does not hold, there are none and
 `values_error` says why (`<name>.values_error` in the `programs` form).
 That never fails the step.
@@ -60,7 +60,9 @@ checks out the files its step reads under `step/in/`, then runs
 job's environment (`RUNS`, `TYPES` and one `PORT_<port>` per port), runs
 them and writes `step/outputs.json`, or `step/skipped` when no run is left.
 Toolchains are not in the image: each one is assembled from the task's
-locked environment and kept in the machine's cache.
+locked environment and kept in the machine's cache, with the compiled
+programs. A step holds the cache to its end, so a second step on the
+machine waits for it (`src/exec/compile/cache.py`).
 
 What is here:
 
@@ -77,15 +79,15 @@ What is here:
 ## Running it locally
 
 You need Python 3.14, [uv](https://docs.astral.sh/uv/) and Docker. Some
-checks read from a `runner` checkout next to this one, at the release named
-in `.github/workflows/ci.yaml`.
+checks read from a `forge` checkout next to this one: its
+`primitive.schema.json`, and its own parser, which checks `primitive.yaml`.
 
 ```
 uv sync --locked
 uv run ruff format --check .
 uv run ruff check .
 uv run mypy
-uv run --with ruamel-yaml==0.19.1 python ../runner/scripts/check_declaration.py ../runner/schemas/primitive.schema.json .
+uv run --project ../forge unicon-forge check-primitive primitive.yaml
 uv run pytest -m "not image"
 uv run pytest -m image
 ```
@@ -97,7 +99,8 @@ are skipped.
 
 Tests that run programs need Linux, root and isolate, so on a laptop they
 are skipped. An image test runs them inside the test container
-(`tests/Dockerfile`), where none may skip.
+(`tests/Dockerfile`), where none may skip but the two that measure a large
+input's page cache, when the machine runs short of free memory.
 
 To build the image by hand:
 
@@ -129,8 +132,8 @@ Then pin that image in the deploy repo's `images.json`, and copy
   to both, and needs a new major.
 - A change to how forge writes a step job goes into `tests/fixtures/jobs/`
   too, copied from forge's `tests/fixtures/ci_files/`.
-- To move to a new runner release, change `RUNNER_REF` in both
-  workflows together.
+- CI and release check out forge's `main` beside this repo, so a change
+  to forge's rules for a declaration shows here at the next run.
 - `primitive.yaml` names no image. Deploy picks it, and the runner's
   labels name it.
 - exec refuses to start under root Docker, and needs `UNICON_BOX_USERS`

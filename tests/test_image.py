@@ -1,8 +1,5 @@
 """The image, run on Docker as an exec step container is: privileged, as
-root, through `userns.py` (see `conftest.py`).
-
-Every test gives exec a program's source, which it compiles in its own
-compile box before the runs, so these tests are also the check that each
+root, through `userns.py`. These tests are also the check that each
 language compiles and runs in one step.
 """
 
@@ -110,8 +107,6 @@ def run_batch(
     data: dict[str, dict[str, bytes]] | None = None,
     language: str = "python",
 ) -> dict[str, dict[str, Any]]:
-    """Run one batch, of `source` in `language`, under the container limits
-    the declaration gives it."""
     batch_inputs(
         work,
         source,
@@ -126,7 +121,6 @@ def run_batch(
 
 
 def outcomes(outputs: dict[str, dict[str, Any]]) -> dict[str, object]:
-    """How each item's program ended."""
     return {test: entry["ended"] for test, entry in outputs.items()}
 
 
@@ -288,7 +282,6 @@ def test_an_outbox_name_an_upload_cannot_take_is_output_limit(
 
 
 def test_output_over_the_limit_is_cut(tmp_path: Path, run_image: RunImage) -> None:
-    """Printing past the output limit is `output_limit`, with the output cut there."""
     binary = PROGRAM
     work = tmp_path / "work"
     items = [("main-flood", "flood\n")]
@@ -758,7 +751,6 @@ def test_a_native_run_reads_nothing_another_run_left(
 
 
 def test_a_c_program_compiles_and_runs(tmp_path: Path, run_image: RunImage) -> None:
-    """A C program exec compiled runs in a box."""
     binary, language = {"main.c": C}, "c"
     work = tmp_path / "work"
     items = [("main-1", "21\n"), ("main-2", "-4\n")]
@@ -1096,11 +1088,9 @@ def test_a_hard_limit_on_open_files_too_low_for_isolate_stops_the_step(
 def test_the_in_process_tests_pass_in_the_test_container(
     image: str, rootless: bool, environment_cache: str
 ) -> None:
-    """`test_exec.py` and `test_compile.py` in the test container built on
-    the image, privileged,
-    as root through `userns.py`, or as it is on a rootless daemon, where
-    every test that runs programs makes its boxes as a step does and none
-    is skipped."""
+    """The tests that run in process, in the test container, where every test
+    that runs programs makes its boxes as a step does and none is skipped for
+    want of them."""
     tag = f"{NAME}:test-container"
     build = ["docker", "build", "--quiet", "--tag", tag, "--build-arg"]
     build += [f"IMAGE={image}", "--file", str(ROOT / "tests" / "Dockerfile")]
@@ -1124,6 +1114,7 @@ def test_the_in_process_tests_pass_in_the_test_container(
         "tests/test_compile.py",
         "tests/test_programs.py",
         "tests/test_environment.py",
+        "tests/test_cache.py",
     ]
     done = subprocess.run(command, capture_output=True, text=True, timeout=1800)
     assert done.returncode == 0, done.stdout[-6000:] + done.stderr[-2000:]
@@ -1170,19 +1161,6 @@ print('42')
     volume = "primitive-exec-environment-" + secrets.token_hex(4)
     docker("volume", "create", volume)
     try:
-        docker(
-            "run",
-            "--rm",
-            "--volume",
-            f"{volume}:/cache",
-            "--entrypoint",
-            "python3",
-            image,
-            "-I",
-            "-c",
-            "from pathlib import Path; "
-            "[(Path('/cache')/name).mkdir() for name in ('programs','locks','envs')]",
-        )
         for _ in range(2):
             # Each step starts with no out/ of its own.
             shutil.rmtree(work / "out", ignore_errors=True)
@@ -1291,19 +1269,6 @@ def test_a_locked_source_is_built_once_in_a_box_with_no_network(
     volume = "primitive-exec-sdist-" + secrets.token_hex(4)
     docker("volume", "create", volume)
     try:
-        docker(
-            "run",
-            "--rm",
-            "--volume",
-            f"{volume}:/cache",
-            "--entrypoint",
-            "python3",
-            image,
-            "-I",
-            "-c",
-            "from pathlib import Path; "
-            "[(Path('/cache')/name).mkdir() for name in ('programs','locks','envs')]",
-        )
         said = []
         for fingerprint in ("1" * 64, "2" * 64):
             locking("probe", PROBE_SETUP, fingerprint)
@@ -1380,19 +1345,6 @@ def test_no_locked_wheels_code_runs_outside_a_box(
     volume = "primitive-exec-pth-" + secrets.token_hex(4)
     docker("volume", "create", volume)
     try:
-        docker(
-            "run",
-            "--rm",
-            "--volume",
-            f"{volume}:/cache",
-            "--entrypoint",
-            "python3",
-            image,
-            "-I",
-            "-c",
-            "from pathlib import Path; "
-            "[(Path('/cache')/name).mkdir() for name in ('programs','locks','envs')]",
-        )
         outputs = by_run(run_image(work, flags=["--volume", f"{volume}:/cache"]))
     finally:
         docker("volume", "rm", "--force", volume)
@@ -1461,19 +1413,6 @@ def test_a_locked_source_holding_c_code_builds_with_the_locks_c_compiler(
     docker("volume", "create", volume)
     room = limits_of(work) | {"memory_mb": 2048}
     try:
-        docker(
-            "run",
-            "--rm",
-            "--volume",
-            f"{volume}:/cache",
-            "--entrypoint",
-            "python3",
-            image,
-            "-I",
-            "-c",
-            "from pathlib import Path; "
-            "[(Path('/cache')/name).mkdir() for name in ('programs','locks','envs')]",
-        )
         locking("5" * 64, with_gcc, c["picked"])
         answer = run_image(work, flags=["--volume", f"{volume}:/cache"])
         assert "compiling needs" in answer["error"], answer
@@ -1545,7 +1484,7 @@ def test_a_step_whose_disk_fills_ends_with_its_error_and_room_for_it(
 ) -> None:
     """A step whose `/work` is full, here a small tmpfs a run's output
     under `out/` filled, ends with the full disk as its error, which the
-    harness takes as a `system_error` (#287): exec removes what it wrote
+    harness takes as a `system_error`: exec removes what it wrote
     for the runs to make room for `outputs.json`, and writes it."""
     from conftest import docker
     from support import RUN_DOCUMENT, USERNS, step_flags
@@ -1608,8 +1547,8 @@ def toolchain_command() -> str:
 
 def test_the_toolchain_line_hashes_every_file_exec_assembles_with(image: str) -> None:
     """The line changes with any file under /usr/local/lib/unicon-exec,
-    rattler's and uv's among them, and not with the bytecode compileall wrote, which
-    holds the time it was written (#571)."""
+    rattler's and uv's among them, and not with the bytecode compileall
+    wrote, which holds the time it was written."""
     folder = "/usr/local/lib/unicon-exec"
 
     def line(change: str) -> str:
