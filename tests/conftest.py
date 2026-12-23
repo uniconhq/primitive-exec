@@ -2,7 +2,7 @@
 
 The in-process tests import the program, which needs Linux, so elsewhere only the image
 tests are collected; those that run programs need root and isolate too, so they run in
-the privileged test container (`tests/Dockerfile`), which one image test starts.
+the test container (`tests/Dockerfile`), which one image test starts.
 """
 
 import json
@@ -23,6 +23,7 @@ from support import (
     NAME,
     ROOT,
     RUN_DOCUMENT,
+    UNPRIVILEGED,
     USERNS,
     Check,
     RunImage,
@@ -57,8 +58,16 @@ def rootless(image: str) -> bool:
     return "rootless" in docker("info", "--format", "{{json .SecurityOptions}}")
 
 
+@pytest.fixture(scope="session")
+def through(rootless: bool) -> list[str]:
+    """What exec is started through, before its own command."""
+    if UNPRIVILEGED:
+        return ["box-namespace"]
+    return [] if rootless else ["python3", "/userns.py"]
+
+
 @pytest.fixture
-def run_image(image: str, rootless: bool, environment_cache: str) -> RunImage:
+def run_image(image: str, through: list[str], environment_cache: str) -> RunImage:
     """Run the image once over a working directory and return its outputs.json.
 
     The directory is copied into a Docker volume, run there and copied back,
@@ -75,7 +84,7 @@ def run_image(image: str, rootless: bool, environment_cache: str) -> RunImage:
     ) -> dict[str, Any]:
         """`seconds`, when given, gets how long the step container took.
         With `root_docker`, exec meets root Docker's identity user ID map
-        as a step does, instead of starting through `USERNS`."""
+        as a step does, instead of starting `through` a namespace."""
         limits = limits or limits_of(work)
         volume = f"{NAME}-test-{secrets.token_hex(4)}"
         docker("volume", "create", volume)
@@ -91,8 +100,7 @@ def run_image(image: str, rootless: bool, environment_cache: str) -> RunImage:
                 command += ["--volume", f"{volume}:/work"]
                 command += ["--volume", f"{RUN_DOCUMENT}:/run_document.py:ro"]
                 command += ["--volume", f"{USERNS}:/userns.py:ro", image]
-                if not (root_docker or rootless):
-                    command += ["python3", "/userns.py"]
+                command += [] if root_docker else through
                 command += ["python3", "-I", "/run_document.py"]
                 started = time.monotonic()
                 subprocess.run(

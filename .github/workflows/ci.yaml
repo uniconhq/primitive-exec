@@ -50,6 +50,11 @@ jobs:
       - run: uv run pytest -m image
         env:
           PRIMITIVE_IMAGE: primitive-exec:ci
+      # The boxes again, in a container that is not privileged.
+      - run: uv run pytest -m image tests/test_image.py tests/test_image_programs.py
+        env:
+          PRIMITIVE_IMAGE: primitive-exec:ci
+          UNICON_TEST_UNPRIVILEGED: "1"
 
   workflows:
     runs-on: ubuntu-latest

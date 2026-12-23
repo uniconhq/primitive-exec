@@ -94,7 +94,8 @@ uv run pytest -m image
 ```
 
 The image tests build the image from this checkout. Set `PRIMITIVE_IMAGE`
-to test a built image. They download toolchain pieces the first
+to test a built image, and `UNICON_TEST_UNPRIVILEGED=1` to run exec in a
+container that is not privileged. They download toolchain pieces the first
 time, into `UNICON_EXEC_TEST_PIECES` or a temp folder. Without Docker they
 are skipped.
 
@@ -143,8 +144,9 @@ five, so change one here first and then forge, on a branch of the same name.
   shares a step's output, which forge works out too.
 - `read` in `exec.values`, and the kinds it gives: how exec reads what a job
   gives each input, which forge writes.
-- The image, which deploy runs, and a release's `images.json`, which deploy
-  pins it by.
+- The image, which deploy runs and builds its one-container grading machine
+  on, and a release's `images.json`, which deploy pins it by.
+- `box-namespace <command>` and `exec --self-test` in the image, below.
 
 ## Before you change things
 
@@ -161,3 +163,14 @@ five, so change one here first and then forge, on a branch of the same name.
 - exec refuses to start under root Docker, and needs `UNICON_BOX_USERS`
   and `UNICON_STEP_MEMORY_MB`. A dev stack sets `UNICON_DEV_ROOT_DOCKER=1`;
   a grading machine never does.
+- exec makes its boxes in a privileged container, or in an ordinary one
+  whose command runs through `box-namespace` and that has
+  `--security-opt seccomp=unconfined`, and on Ubuntu and Debian
+  `--security-opt apparmor=rootlesskit`. There a program sees the
+  container's processes in `/proc`, but may open nothing of theirs. Start it
+  once per container, as its command: it gives the container's cgroup to
+  what it runs.
+- `exec --self-test` makes one box and prints why when it cannot. There is
+  no way to run a program without its box.
+- One container may run one step after another: each clears what an earlier
+  one left (`src/exec/leftovers.py`).

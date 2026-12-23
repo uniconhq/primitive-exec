@@ -1,7 +1,7 @@
 # The exec primitive and the one image every grading job runs in. git and
 # git-lfs for the checkouts, node for the standard actions, curl for
 # score.yml's fetch. Each run goes in an isolate box of its own, so the
-# container runs as root and privileged.
+# container runs as root, and is privileged or starts through box-namespace.
 
 # Every stage is python:3.14-slim (Debian 13), pulled 2026-09-13, pinned by
 # one digest, so isolate links the libraries the final stage has. Change
@@ -70,6 +70,7 @@ COPY --from=isolate /out/ /
 COPY src/exec/ /usr/local/lib/unicon-exec/exec/
 RUN python3 -m compileall -q /usr/local/lib/unicon-exec
 COPY --chmod=0755 src/command.py /usr/local/bin/exec
+COPY --chmod=0755 src/box-namespace.sh /usr/local/bin/box-namespace
 # exec reads its own declaration for the memory each language's compile takes.
 COPY primitive.yaml /usr/local/lib/unicon-exec/primitive.yaml
 

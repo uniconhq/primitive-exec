@@ -511,7 +511,7 @@ async def install_records(
     """Install the verified conda `records` at `target`, with no link script
     run. Each record's metadata goes in a folder of its own outside
     `/work`, since rattler reads it from a file."""
-    with tempfile.TemporaryDirectory(prefix="conda-") as work:
+    with tempfile.TemporaryDirectory(prefix="exec-conda-") as work:
         metadata_folder = Path(work)
         prepared = []
         for record in records:

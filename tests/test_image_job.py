@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from conftest import docker
-from support import USERNS, container_limits, step_flags
+from support import UNPRIVILEGED, USERNS, container_limits, step_flags
 from test_prepare import GRADE, RUN, SEAL, jobs, variables
 
 pytestmark = pytest.mark.image
@@ -66,8 +66,11 @@ def test_a_workflows_large_files_are_smudged_as_the_job_does(image: str) -> None
     assert found == ["large", "small"]
 
 
+@pytest.mark.skipif(
+    UNPRIVILEGED, reason="there the runner is in the container, as tested in deploy"
+)
 def test_a_step_job_lays_out_its_step_from_its_environment_and_runs_it(
-    tmp_path: Path, image: str, rootless: bool, environment_cache: str
+    tmp_path: Path, image: str, through: list[str], environment_cache: str
 ) -> None:
     """The classic task's `solution` job as the runner runs it, each step a
     `docker exec` in the job's container."""
@@ -96,8 +99,7 @@ def test_a_step_job_lays_out_its_step_from_its_environment_and_runs_it(
     )
     env = variables("solution", GRADE)
     env |= {"RUNS": json.dumps([RUN]), "GITHUB_SERVER_URL": "http://forge.invalid"}
-    start = ["/usr/local/bin/exec", "step"]
-    start = start if rootless else ["python3", "/userns.py", *start]
+    start = [*through, "/usr/local/bin/exec", "step"]
     volume = "primitive-exec-job-" + secrets.token_hex(4)
     docker("volume", "create", volume)
     container = ""

@@ -17,12 +17,15 @@ import pytest
 from support import (
     BOX_USERS,
     CACHE_CAP_BYTES,
+    CONTAINER,
     ISOLATE_LIMITS,
     NAME,
     PROGRAM,
     ROOT,
     SCORE,
     STEP_MEMORY_MB,
+    UNPRIVILEGED,
+    USERNS,
     Check,
     RunImage,
     a_wheel,
@@ -313,7 +316,10 @@ def test_runs_are_kept_apart(tmp_path: Path, run_image: RunImage) -> None:
         "wrote /tmp/escaped",
         "cwd ['here']",
     ]
-    assert printed(work, outputs["main-census"]) == "1\n"
+    # Its own process, and in a container that is not privileged the
+    # container's: the step's, isolate's two.
+    seen = 4 if UNPRIVILEGED else 1
+    assert printed(work, outputs["main-census"]) == f"{seen}\n"
 
 
 def test_a_run_that_takes_away_its_files_modes_faults_nothing(
@@ -592,7 +598,8 @@ def test_a_hostile_run_cannot_reach_the_program_that_watches_it(
 ) -> None:
     """In a box: killing its parent, isolate's, is refused and the run's own
     crash, work and memory hidden in a child still count, isolate's
-    descriptors and memory cannot even be named, and SIGINT to the box's first
+    descriptors and memory cannot be opened, nor even named where the
+    container is privileged, and SIGINT to the box's first
     process does nothing.
     """
     binary = PROGRAM
@@ -619,9 +626,10 @@ def test_a_hostile_run_cannot_reach_the_program_that_watches_it(
         ["after"],
         [],
     )
+    refused = errno.EACCES if UNPRIVILEGED else errno.ENOENT
     assert printed(work, outputs["main-prying"]).splitlines() == [
-        f"refused {errno.ENOENT}",
-        f"refused {errno.ENOENT}",
+        f"refused {refused}",
+        f"refused {refused}",
     ]
     interrupted = printed(work, outputs["main-interrupt"]).splitlines()
     assert interrupted[-1] == "still here"
@@ -1019,7 +1027,7 @@ def test_a_hard_limit_on_open_files_too_low_for_isolate_stops_the_step(
 
 
 def test_the_in_process_tests_pass_in_the_test_container(
-    image: str, rootless: bool, environment_cache: str
+    image: str, through: list[str], environment_cache: str
 ) -> None:
     """The tests that run in process, in the test container, where every test
     that runs programs makes its boxes as a step does and none is skipped for
@@ -1028,7 +1036,7 @@ def test_the_in_process_tests_pass_in_the_test_container(
     build = ["docker", "build", "--quiet", "--tag", tag, "--build-arg"]
     build += [f"IMAGE={image}", "--file", str(ROOT / "tests" / "Dockerfile")]
     subprocess.run([*build, str(ROOT)], check=True, capture_output=True)
-    command = ["docker", "run", "--rm", "--privileged", *ISOLATE_LIMITS]
+    command = ["docker", "run", "--rm", *CONTAINER, *ISOLATE_LIMITS]
     command += [f"--env=UNICON_BOX_USERS={BOX_USERS}"]
     command += [f"--env=UNICON_CACHE_CAP_BYTES={CACHE_CAP_BYTES}"]
     command += [f"--env=UNICON_STEP_MEMORY_MB={STEP_MEMORY_MB}"]
@@ -1036,12 +1044,14 @@ def test_the_in_process_tests_pass_in_the_test_container(
         "--volume",
         f"{ROOT}:/src:ro",
         "--volume",
+        f"{USERNS}:/userns.py:ro",
+        "--volume",
         f"{environment_cache}:/cache",
         "--env",
         "UNICON_TEST_LOCK=/cache/test-lock.json",
         tag,
     ]
-    command += [] if rootless else ["python3", "tests/userns.py"]
+    command += through
     command += ["pytest", "-p", "no:cacheprovider", "tests/test_exec.py"]
     command += [
         "tests/test_compile.py",
@@ -1248,7 +1258,7 @@ def test_a_missing_toolchain_archive_is_a_step_fault(
 
 
 def test_a_step_whose_disk_fills_ends_with_its_error_and_room_for_it(
-    tmp_path: Path, image: str, rootless: bool, environment_cache: str
+    tmp_path: Path, image: str, through: list[str], environment_cache: str
 ) -> None:
     """A step whose `/work` is full, here a small tmpfs a run's output
     under `out/` filled, ends with the full disk as its error, which the
@@ -1259,8 +1269,7 @@ def test_a_step_whose_disk_fills_ends_with_its_error_and_room_for_it(
 
     work = tmp_path / "work"
     batch_inputs(work, "print(42)\n", [("full", "")])
-    start = "python3 -I /run_document.py"
-    start = start if rootless else f"python3 /userns.py {start}"
+    start = " ".join([*through, "python3 -I /run_document.py"])
     script = (
         "cp -a /in/. /work/ && mkdir -p /work/out/1 && "
         "{ dd if=/dev/zero of=/work/out/1/output bs=64k 2>/dev/null || true; } && "

@@ -10,6 +10,7 @@ import pytest
 from support import (
     BOX_USERS,
     CACHE_CAP_BYTES,
+    CONTAINER,
     GAME_LINKS,
     GUESSES,
     ISOLATE_LIMITS,
@@ -17,6 +18,7 @@ from support import (
     ROOT,
     SECRET,
     STEP_MEMORY_MB,
+    USERNS,
     Check,
     RunImage,
     Spec,
@@ -224,7 +226,7 @@ def test_on_root_docker_the_image_refuses_to_start(
 
 
 def test_the_in_process_tests_pass_in_the_test_container(
-    image: str, rootless: bool, environment_cache: str
+    image: str, through: list[str], environment_cache: str
 ) -> None:
     """`test_interact.py` in the test container, where every test that runs
     programs makes its boxes as a step does and none is skipped."""
@@ -232,7 +234,7 @@ def test_the_in_process_tests_pass_in_the_test_container(
     build = ["docker", "build", "--quiet", "--tag", tag, "--build-arg"]
     build += [f"IMAGE={image}", "--file", str(ROOT / "tests" / "Dockerfile")]
     subprocess.run([*build, str(ROOT)], check=True, capture_output=True)
-    command = ["docker", "run", "--rm", "--privileged", *ISOLATE_LIMITS]
+    command = ["docker", "run", "--rm", *CONTAINER, *ISOLATE_LIMITS]
     command += [f"--env=UNICON_BOX_USERS={BOX_USERS}"]
     command += [f"--env=UNICON_CACHE_CAP_BYTES={CACHE_CAP_BYTES}"]
     command += [f"--env=UNICON_STEP_MEMORY_MB={STEP_MEMORY_MB}"]
@@ -240,12 +242,14 @@ def test_the_in_process_tests_pass_in_the_test_container(
         "--volume",
         f"{ROOT}:/src:ro",
         "--volume",
+        f"{USERNS}:/userns.py:ro",
+        "--volume",
         f"{environment_cache}:/cache",
         "--env",
         "UNICON_TEST_LOCK=/cache/test-lock.json",
         tag,
     ]
-    command += [] if rootless else ["python3", "tests/userns.py"]
+    command += through
     command += ["pytest", "-p", "no:cacheprovider", "tests/test_programs.py"]
     done = subprocess.run(command, capture_output=True, text=True, timeout=1800)
     assert done.returncode == 0, done.stdout[-6000:] + done.stderr[-2000:]

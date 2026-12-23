@@ -42,6 +42,15 @@ ISOLATE_LIMITS = ["--ulimit=nofile=1024:1048576", "--ulimit=stack=8388608:-1"]
 """Hard limits that let exec raise its soft limits for isolate's cleanup;
 the Docker daemon's defaults can be lower than the deepest box needs."""
 
+UNPRIVILEGED = os.environ.get("UNICON_TEST_UNPRIVILEGED") == "1"
+"""Set to run the image tests in an ordinary container, through
+`box-namespace`, in place of a privileged one."""
+UNPRIVILEGED_FLAGS = [
+    "--security-opt=seccomp=unconfined",
+    "--security-opt=apparmor=rootlesskit",
+]
+CONTAINER = UNPRIVILEGED_FLAGS if UNPRIVILEGED else ["--privileged"]
+
 RunImage = Callable[..., dict[str, Any]]
 Check = Callable[..., None]
 
@@ -332,14 +341,14 @@ def limits_of(work: Path) -> dict[str, int]:
 
 
 def step_flags(limits: dict[str, int]) -> list[str]:
-    """The docker run flags an exec step container gets: privileged, so exec
+    """The docker run flags an exec step container gets: `CONTAINER`, so exec
     can make its boxes, and the network Docker gives it, as a job's step has
     one. Under root Docker, as on Docker Desktop and a CI machine, exec
     refuses to start, so the tests start it through `USERNS`.
     """
     memory = f"{limits['memory_mb']}m"
     return [
-        "--privileged",
+        *CONTAINER,
         *ISOLATE_LIMITS,
         f"--memory={memory}",
         f"--memory-swap={memory}",
@@ -1559,12 +1568,22 @@ elif case == "pry":
         attempt(lambda: open("/proc/self/fd/1").close()),
     ]
     pids = sorted(int(entry) for entry in os.listdir("/proc") if entry.isdigit())
-    others = [pid for pid in pids if pid != os.getpid()]
+    # Not `getpid`, which is its number in the box, where /proc may be the
+    # container's.
+    others = [pid for pid in pids if pid != int(os.readlink("/proc/self"))]
     tried = []
     for pid in others:
         tried.append(attempt(lambda: open(f"/proc/{pid}/root/data/secret").close()))
         tried.append(attempt(lambda: os.listdir(f"/proc/{pid}/fd")))
     note(json.dumps({"found": found, "seen": len(others), "tried": sorted(set(tried))}))
+elif case == "eavesdrop":
+    (given,) = pipes("from_")
+    given.readline()
+    said = []
+    for pid in os.listdir("/proc"):
+        if pid.isdigit():
+            said.append(open(f"/proc/{pid}/cmdline").read().replace("\0", " "))
+    note("\n".join(said))
 elif case == "streams":
     found = [
         attempt(lambda: os.fchmod(1, 0o640)),

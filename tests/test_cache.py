@@ -41,6 +41,7 @@ def run_batch(root, items):
     return []
 
 main.run_batch = run_batch
+main.leftovers.clear = lambda: None
 main.run(root, [SimpleNamespace(alone=False)])
 """
 """A step in a process of its own, whose batch is the test's."""
@@ -508,6 +509,20 @@ def test_a_folder_counts_each_inode_once(root: Path) -> None:
     assert cache.folder_size(folder) == own_bytes(folder) == ready + 10
     cache.make_room(0)
     assert names(root / "envs") == []
+
+
+def test_what_exec_did_not_put_beside_its_cache_is_left_alone(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A grading machine that is one container keeps its own file there."""
+    (root / "machine.json").write_text("its token")
+    (root / "programs" / KEYS["a"]).mkdir(parents=True)
+    cache.drop_unsure()
+    monkeypatch.setenv(cache.CAP_VARIABLE, "1")
+    monkeypatch.setattr(cache, "disk_short", lambda: True)
+    cache.make_room(0)
+    assert cache.finished("programs") == []
+    assert (root / "machine.json").read_text() == "its token"
 
 
 def test_a_step_killed_while_it_evicts_leaves_no_half_removed_folder(

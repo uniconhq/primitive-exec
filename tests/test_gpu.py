@@ -169,6 +169,15 @@ def test_gpus_that_are_not_a_whole_number_are_refused(given: object) -> None:
         inputs.read_item("main-1", 1, program(gpus=given))
 
 
+@pytest.fixture(autouse=True)
+def bare_proc(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The mounts of a privileged container, whose /proc nothing covers."""
+    mounts = tmp_path / "mountinfo"
+    mounts.write_text("25 20 0:22 / /proc rw - proc proc rw\n")
+    monkeypatch.setattr(box, "MOUNTS", mounts)
+    return mounts
+
+
 def command_line(gpus: int, scratch: Path) -> list[str]:
     """isolate's, for a Python program that asks for `gpus`."""
     python = scratch / "bin" / "python3"
@@ -185,13 +194,21 @@ def test_only_a_program_that_asks_for_a_gpu_gets_the_gpus_dev(tmp_path: Path) ->
         assert f"--dir=dev={dev}:dev" in command_line(gpus, tmp_path)
 
 
+def test_a_box_gets_the_containers_proc_only_where_docker_covers_it(
+    tmp_path: Path, bare_proc: Path
+) -> None:
+    given = "--dir=proc=/proc:noexec"
+    assert given not in command_line(0, tmp_path)
+    with bare_proc.open("a") as mounts:
+        mounts.write("26 25 0:22 /sys /proc/sys ro - proc proc rw\n")
+    assert given in command_line(0, tmp_path)
+
+
 def test_only_a_program_that_asks_for_a_gpu_gets_the_shim(tmp_path: Path) -> None:
     preload = f"--env=LD_PRELOAD={box.GPU_SHIM}"
     for gpus, shimmed in ((0, False), (1, True)):
         command = command_line(gpus, tmp_path)
         assert (preload in command) is shimmed
-        # /proc stays as isolate mounts it, read-only.
-        assert not any(part.startswith("--dir=proc") for part in command)
 
 
 def fake_dev(

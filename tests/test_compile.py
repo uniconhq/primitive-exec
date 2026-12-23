@@ -1580,6 +1580,7 @@ def test_a_full_disk_anywhere_is_written_as_the_steps_error(
         raise raised
 
     monkeypatch.setattr(entry, "run_batch", failed)
+    monkeypatch.setattr("exec.leftovers.clear", lambda: None)
     monkeypatch.setattr(cache, "exclusive", contextlib.nullcontext)
     (tmp_path / "out/1").mkdir(parents=True)
     (tmp_path / "out/1/output").write_text("a run's output")

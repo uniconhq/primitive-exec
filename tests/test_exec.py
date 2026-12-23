@@ -1294,13 +1294,13 @@ def test_a_run_finds_no_posix_message_queue_an_earlier_run_left(
 def test_a_box_cannot_open_a_block_device(run: Any, tmp_path: Path) -> None:
     """A privileged container's /dev holds the machine's devices; a box's
     /dev holds four devices and the standard links, so the machine's disks
-    cannot even be named."""
+    cannot even be named. One that is not privileged holds none."""
     devices = sorted(
         str(path)
         for path in Path("/dev").iterdir()
         if stat.S_ISBLK(path.stat().st_mode)
     )
-    assert devices, "the test container shows no block device to try"
+    assert devices or box.proc_covered(), "a privileged container shows some"
     paths = " ".join([*devices[:4], "/dev/mem", "/dev/kmsg"])
     outputs = by_run(run([("main-1", f"devices\n{paths}\n")]))
     lines = printed(tmp_path / "work", outputs["main-1"]).splitlines()
