@@ -20,8 +20,6 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 NAME = "primitive-exec"
 SCHEMA_VERSION = 6
-SIBLING_SCHEMA = ROOT.parent / "forge/forge/domain/schemas/primitive.schema.json"
-SIBLING_DIFF = ROOT.parent / "deploy/devseed/workflows/judgekit/classic/v1/diff"
 USERNS = Path(__file__).resolve().parent / "userns.py"
 RUN_DOCUMENT = Path(__file__).resolve().parent / "run_document.py"
 ENV = "env.json"
@@ -284,7 +282,7 @@ def container_limits(
     """The container limits the harness gives a batch, from the declaration.
 
     Each limit is raised by each of its `limits_from` sources whose input
-    is given, the number its `values` gives a language, rounded up, the
+    is given, the memory a language's compile takes for its name, rounded up, the
     largest winning; a batch's time and CPU are
     the per-item value times the number of items, and its time has
     `once_time_ms` added once, for the compile.
@@ -305,7 +303,7 @@ def container_limits(
         for rule in document.get("limits_from", {}).get(name, []):
             given = inputs[rule["input"]]
             if isinstance(given, str):
-                given = rule["values"][given]
+                given = document["languages"][given]["memory_mb"]
             if given is not None:
                 raised = given * rule.get("scale", 1) + rule.get("add", 0)
                 value = max(value, math.ceil(raised))
@@ -1075,10 +1073,6 @@ elif case == "read-mark":
 """
 
 
-SIBLING_VERDICT = (
-    ROOT.parent / "deploy/devseed/workflows/judgekit/interactive/v1/verdict"
-)
-
 GUESSES = {
     "values": {
         "verdict": {
@@ -1148,7 +1142,9 @@ def programs_container_limits(items: list[TestItem]) -> dict[str, int]:
             for rule in document.get("limits_from", {}).get(name, []):
                 over = rule.get("sum") or rule.get("max")
                 numbers = [
-                    rule["values"][number] if "values" in rule else number
+                    document["languages"][number]["memory_mb"]
+                    if "values" in rule
+                    else number
                     for spec in programs.values()
                     if (number := getattr(spec, over.split(".")[1])) is not None
                 ]

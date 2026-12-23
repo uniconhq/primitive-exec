@@ -144,7 +144,7 @@ def read_lock(environment: LockedSet, language: str) -> Lock:
         raise PrimitiveError(
             f"the environment locks nothing for this machine, {machine}"
         )
-    entry = languages.get("python" if language == "ipynb" else language)
+    entry = languages.get(language)
     if entry is None:
         raise PrimitiveError(f"the environment does not lock {language}")
     if not (

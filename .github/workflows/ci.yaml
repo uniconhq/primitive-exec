@@ -8,40 +8,21 @@ on:
 permissions:
   contents: read
 
-# exec is checked out as `primitive-exec/` and forge's main as `forge/`
-# beside it: the tests find the contract at
-# ../forge/forge/domain/schemas/primitive.schema.json, and primitive.yaml is
-# checked by forge's own parser.
-env:
-  PRIMITIVE_SCHEMA: ${{ github.workspace }}/forge/forge/domain/schemas/primitive.schema.json
-
 jobs:
   checks:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: primitive-exec
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          path: primitive-exec
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: uniconhq/forge
-          ref: main
-          path: forge
           persist-credentials: false
       - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
         with:
           version: "0.12.13"
           enable-cache: true
-          cache-dependency-glob: primitive-exec/uv.lock
       - run: uv sync --locked
       - run: uv run ruff format --check .
       - run: uv run ruff check .
       - run: uv run mypy
-      - run: uv run --project ../forge --frozen unicon-forge check-primitive primitive.yaml
       - run: uv run pytest -m "not image"
 
   # The image on each chip a grading machine has, natively: an x86_64
@@ -53,25 +34,14 @@ jobs:
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
-    defaults:
-      run:
-        working-directory: primitive-exec
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          path: primitive-exec
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: uniconhq/forge
-          ref: main
-          path: forge
           persist-credentials: false
       - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
         with:
           version: "0.12.13"
           enable-cache: true
-          cache-dependency-glob: primitive-exec/uv.lock
       - run: uv sync --locked
       # A plain docker build, which the daemon then holds for the tests' own
       # builds on it, where a buildx builder of its own would not.

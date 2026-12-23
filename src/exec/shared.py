@@ -10,12 +10,9 @@ from typing import Any
 import yaml
 
 SCHEMA_VERSION = 6
-OUTPUT_LIMIT = 32 * 1024 * 1024
-"""The most bytes a run's standard output and outbox hold together."""
 KEPT_OVER_LIMIT = 1024 * 1024
-"""What is kept of the standard output of a run over its output limit: enough
-to see what it printed, so that every run of a step may go over and the
-step's artifact stays within what forge reads."""
+"""The most kept of the standard output of a run over its output limit: enough
+to see what it printed."""
 OUTBOX_FILES = 1000
 """The most files and folders the outboxes of a run hold together, shared
 equally between its programs: forge reads at most 1024 files of a run."""

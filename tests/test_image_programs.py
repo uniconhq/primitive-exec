@@ -1,16 +1,11 @@
 """The image, run on Docker as an interact step container is: privileged, as
-root, through `userns.py`. The verdict script of `judgekit/interactive@v1` is
-chained to interact by hand, as forge chains them.
+root, through `userns.py`.
 """
 
-import json
-import os
 import subprocess
 from pathlib import Path
-from typing import Any
 
 import pytest
-import yaml
 
 from support import (
     BOX_USERS,
@@ -21,19 +16,14 @@ from support import (
     NAME,
     ROOT,
     SECRET,
-    SIBLING_VERDICT,
     STEP_MEMORY_MB,
-    TASK,
     Check,
     RunImage,
     Spec,
-    Task,
     TestItem,
-    attach,
     by_run,
     facts_of,
     game,
-    write_step,
 )
 from support import (
     programs_batch_inputs as batch_inputs,
@@ -123,7 +113,6 @@ def test_the_guessing_game_through_the_image(
     result = run_image(work, container_limits(items))
     programs_check(
         result,
-        "outputs_file",
         {"entrant": frozenset(), "judge": frozenset(GUESSES["values"])},
     )
     outputs = by_run(result)
@@ -189,90 +178,32 @@ def test_programs_the_container_cannot_hold_together_are_an_error_of_the_step(
     assert "step's 1088 MB leaves 1024 MB" in result["error"]
 
 
-def verdicts(
-    tmp_path: Path,
-    run_image: RunImage,
-    script: str,
-    facts: list[tuple[str, dict[str, bytes]]],
-) -> dict[str, Any]:
-    """Run the verdict script over each item's facts as the `decide` step of
-    `judgekit/interactive@v1` does, and return its outputs.json."""
-    manifest = yaml.safe_load((SIBLING_VERDICT / "program.yaml").read_text())
-    work = tmp_path / f"exec-{len(list(tmp_path.glob('exec-*')))}"
-    task = work / TASK
-    (task / "verdict").mkdir(parents=True)
-    (task / "verdict" / "verdict.py").write_text(script)
-    (task / "program.yaml").write_text(json.dumps(manifest))
-    runs = []
-    for number, (run, files) in enumerate(facts, 1):
-        (task / str(number)).mkdir()
-        for name, content in files.items():
-            (task / str(number) / name).write_bytes(content)
-        ports = {
-            "program": [Task("verdict/")],
-            "language": "python",
-            "manifest": Task("program.yaml"),
-            "cpu_time_limit": 5,
-            "memory_limit": 64,
-            "data": {name: Task(f"{number}/{name}") for name in files},
-        }
-        runs.append((run, ports))
-    attach(work, runs)
-    write_step(work, runs)
-    return run_image(work)
-
-
-def test_interactive_v1_judges_through_both_forms(
+def test_a_judge_that_does_not_finish_gives_a_values_error(
     tmp_path: Path, run_image: RunImage
 ) -> None:
-    """An entrant that crashed after the judge accepted is a `runtime_error`.
-    A judge that did not finish gives `judge.values_error`, and forge
-    stops the run there, so the script never reads it."""
-    folder = Path(os.environ.get("VERDICT_SCRIPT", SIBLING_VERDICT))
-    if not (folder / "verdict.py").is_file():
-        pytest.skip("no verdict script; set VERDICT_SCRIPT to its folder")
-    script = (folder / "verdict.py").read_text()
-    right, wrong = "accepted", "wrong_answer"
-    expected = {
-        "main-guess": (game("guess"), right),
-        "main-wrong": (game("wrong"), wrong),
-        "main-leave": (game("leave"), wrong),
-        "main-crash": (game("crash"), "runtime_error"),
-        "main-slow": (game("slow"), None),
-        "main-grow": (game("grow", entrant_memory_limit=48), None),
-        "main-hang-up": (game("hang-up", "pipe"), None),
-        "main-raise": (game("hang-up", "pipe-python"), None),
-        "main-farewell": (game("guess", "farewell"), None),
-        "main-judge-crash": (game("guess", "crash"), None),
+    """And no verdict, however the entrant ended; one that finishes gives its
+    verdict, however the entrant ended."""
+    finishes = {
+        "main-guess": (game("guess"), True),
+        "main-wrong": (game("wrong"), True),
+        "main-leave": (game("leave"), True),
+        "main-crash": (game("crash"), True),
+        "main-slow": (game("slow"), False),
+        "main-grow": (game("grow", entrant_memory_limit=48), False),
+        "main-hang-up": (game("hang-up", "pipe"), False),
+        "main-raise": (game("hang-up", "pipe-python"), False),
+        "main-farewell": (game("guess", "farewell"), False),
+        "main-judge-crash": (game("guess", "crash"), False),
     }
     work = tmp_path / "work"
     items: list[TestItem] = [
-        (run, programs, GAME_LINKS) for run, (programs, _) in expected.items()
+        (run, programs, GAME_LINKS) for run, (programs, _) in finishes.items()
     ]
     batch_inputs(work, items)
     outputs = by_run(run_image(work, container_limits(items)))
-    facts = {
-        run: {
-            name: (work / outputs[run][f"{name}.facts"]["file"]).read_bytes()
-            for name in ("entrant", "judge")
-        }
-        for run in expected
-    }
-    assert {run for run in expected if "judge.values_error" in outputs[run]} == {
-        run for run, (_, verdict) in expected.items() if not verdict
-    }
-
-    judged = [(run, facts[run]) for run, (_, verdict) in expected.items() if verdict]
-    result = by_run(verdicts(tmp_path, run_image, script, judged))
-    assert {run: result[run]["ended"] for run in result} == {
-        run: "finished" for run, (_, verdict) in expected.items() if verdict
-    }
-    assert {run: result[run]["verdict"] for run in result} == {
-        run: verdict for run, (_, verdict) in expected.items() if verdict
-    }
-    assert {run: result[run]["score"] for run in result} == {
-        run: int(verdict == right) for run, (_, verdict) in expected.items() if verdict
-    }
+    for run, (_, finished) in finishes.items():
+        assert ("judge.values_error" in outputs[run]) is not finished, run
+        assert ("judge.verdict" in outputs[run]) is finished, run
 
 
 def test_on_root_docker_the_image_refuses_to_start(

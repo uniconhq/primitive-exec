@@ -1,11 +1,14 @@
-"""Every language exec compiles and runs, one recipe each, in `RECIPES`:
-its sources, the compile, the program's format, the run command, and the
-environment and box limits of both."""
+"""Every language exec compiles and runs, one recipe each, in `RECIPES`, the
+one place a language is written: its name, its toolchain and what a task may
+ask of it, its sources, the compile, the program's format, the run command,
+and the environment and box limits of both. `scripts/write_languages.py`
+copies what forge reads of each into `primitive.yaml`."""
 
 import zipfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
+from typing import Literal
 
 from exec.compile import dotnet, java, native, node, notebook, python
 from exec.compile.environment import JAVA_LIBRARIES, Lock, tool
@@ -17,7 +20,7 @@ from exec.compile.shared import (
     copy_plain,
     write_folder,
 )
-from exec.shared import PrimitiveError, form, no_room
+from exec.shared import PrimitiveError, no_room
 
 PROCESSES = 128
 """A box user's processes and threads, compile or run, which isolate counts
@@ -92,7 +95,17 @@ class Recipe:
     compiled under, else a plain name of its first extension; `links` are
     placed beside the program, in exec's copy for the compile and in each
     run's box; `out_of_memory` is the exit code its runtime ends with when
-    the program ran out of its memory."""
+    the program ran out of its memory.
+
+    `tool` is its toolchain's conda-forge package, or `uses` the language
+    whose toolchain it takes; `tool_name` is the tool as people know it, where
+    `name` does not already say it; `versions` and `editions` are those a task
+    may name, newest first; `companion` is the language whose toolchain it
+    needs beside its own; `packages` is where a task's packages for it come
+    from, none when it takes none. `memory_mb` is its compile box's limit: the
+    most of its compile and of its environment's install into an empty cache,
+    each twice what it was measured to take, rounded up to 64 MB and at least
+    128 MB."""
 
     name: str
     extensions: tuple[str, ...]
@@ -100,6 +113,14 @@ class Recipe:
     program: Callable[[Compile, Path], None]
     format: Format
     run: Callable[[Launch], list[str]]
+    memory_mb: int = field(kw_only=True)
+    tool: str | None = None
+    uses: str | None = None
+    tool_name: str | None = None
+    versions: tuple[str, ...] = ()
+    editions: tuple[str, ...] = ()
+    companion: str | None = None
+    packages: Literal["pypi", "r", "maven", "npm"] | None = None
     holds_main: Callable[[str], bool] | None = None
     mains: tuple[str, str] = ("", "")
     named: Callable[[Path], tuple[str, str | None]] | None = None
@@ -121,7 +142,7 @@ class Recipe:
     @property
     def many(self) -> str:
         """How the log names several of the language's sources."""
-        return "notebooks" if self.name == "notebook" else f"{self.name} sources"
+        return "notebooks" if self.uses else f"{self.name} sources"
 
 
 def folder_start(path: Path) -> str:
@@ -253,6 +274,10 @@ RECIPES: dict[str, Recipe] = {
         taken,
         NATIVE,
         native_run,
+        tool="gcc",
+        tool_name="gcc",
+        versions=("16",),
+        memory_mb=192,
         holds_main=lambda text: native.c_holds_main(code_only(text, "c")),
         mains=("defines main", "define main"),
         alone=True,
@@ -265,6 +290,10 @@ RECIPES: dict[str, Recipe] = {
         taken,
         NATIVE,
         native_run,
+        tool="gxx",
+        tool_name="gcc",
+        versions=("16",),
+        memory_mb=704,
         holds_main=lambda text: native.c_holds_main(code_only(text, "c")),
         mains=("defines main", "define main"),
         alone=True,
@@ -277,6 +306,11 @@ RECIPES: dict[str, Recipe] = {
         lambda c, target: java.packed(c.out, c.sources, target),
         JAR,
         jvm_run,
+        tool="openjdk",
+        tool_name="OpenJDK",
+        versions=("25",),
+        packages="maven",
+        memory_mb=256,
         holds_main=checked_main,
         mains=("declares static void main", "declare static void main"),
         named=java.single_name,
@@ -296,6 +330,11 @@ RECIPES: dict[str, Recipe] = {
         held_jar,
         JAR,
         lambda launch: jvm_run(launch, KOTLIN_LIBRARY),
+        tool="kotlin",
+        versions=("2.4",),
+        companion="java",  # a JVM runs what it compiles
+        packages="maven",
+        memory_mb=1600,
         holds_main=lambda text: java.kotlin_holds_main(code_only(text, "java")),
         mains=("declares fun main", "declare fun main"),
         main_class=java.kotlin_class,
@@ -311,17 +350,23 @@ RECIPES: dict[str, Recipe] = {
         copied_folder,
         FOLDER,
         python_run,
+        tool="python",
+        versions=("3.15",),
+        packages="pypi",
+        memory_mb=128,
         holds_main=lambda text: python.PYTHON_MAIN.search(text) is not None,
         mains=('checks __name__ == "__main__"', 'check __name__ == "__main__"'),
         run_env=THREADS,
     ),
     "ipynb": Recipe(
-        "notebook",
+        "Jupyter notebook",
         (".ipynb",),
         lambda c: python.command(c.sources, "python3"),
         copied_folder,
         FOLDER,
         python_run,
+        uses="python",
+        memory_mb=128,
         prepared=notebook.joined,
         run_env=THREADS,
     ),
@@ -332,6 +377,11 @@ RECIPES: dict[str, Recipe] = {
         copied_folder,
         FOLDER,
         node_run,
+        tool="nodejs",
+        tool_name="Node.js",
+        versions=("26", "24"),  # its LTS beside its current release
+        packages="npm",
+        memory_mb=128,
         links={"node_modules": NODE_MODULES},
         headroom_kb=NODE_HEADROOM_KB,
         out_of_memory=node.OUT_OF_MEMORY,
@@ -343,6 +393,11 @@ RECIPES: dict[str, Recipe] = {
         lambda c, target: node.emitted(c.out, c.copy, c.sources, target),
         FOLDER,
         node_run,
+        tool="typescript",
+        versions=("6.0",),
+        companion="javascript",  # Node runs what it compiles
+        packages="npm",
+        memory_mb=704,
         compile_env={"CONDA_PREFIX": "/env"},
         links={"node_modules": NODE_MODULES},
         headroom_kb=NODE_HEADROOM_KB,
@@ -355,6 +410,10 @@ RECIPES: dict[str, Recipe] = {
         lambda c, target: dotnet.packed(c.out, c.folder, target),
         FOLDER,
         dotnet_run,
+        tool="dotnet",
+        tool_name=".NET",
+        versions=("10.0",),
+        memory_mb=128,
         holds_main=lambda text: dotnet.holds_main(code_only(text, "java")),
         mains=("declares static Main", "declare static Main"),
         main_class=lambda text, _: dotnet.main_type(code_only(text, "java")),
@@ -369,6 +428,11 @@ RECIPES: dict[str, Recipe] = {
         taken,
         NATIVE,
         native_run,
+        tool="rust",
+        versions=("1.99",),
+        editions=("2024", "2021", "2018", "2015"),
+        companion="c",  # gcc links it, since the image has no linker
+        memory_mb=256,
         holds_main=lambda text: native.rust_holds_main(code_only(text, "c")),
         mains=("defines fn main", "define fn main"),
     ),
@@ -379,6 +443,11 @@ RECIPES: dict[str, Recipe] = {
         copied_folder,
         FOLDER,
         unpacked_run("Rscript"),
+        tool="r-base",
+        # R packages such as `r-testthat` may not be built for the newest R yet.
+        versions=("4.6", "4.5"),
+        packages="r",
+        memory_mb=512,
         run_env=THREADS,
         headroom_kb=72 * 1024,
         box=("--dir=etc/alternatives=/etc/alternatives",),
@@ -390,6 +459,9 @@ RECIPES: dict[str, Recipe] = {
         copied_folder,
         FOLDER,
         unpacked_run("ruby"),
+        tool="ruby",
+        versions=("4.0",),
+        memory_mb=128,
         headroom_kb=16 * 1024,
     ),
 }
@@ -401,16 +473,7 @@ def recipe(language: str) -> Recipe:
 
 
 def build_memory_kb(language: str) -> int:
-    """A language's compile box limit, as `primitive.yaml` gives it: the most
-    of its compile and of its environment's install into an empty cache,
-    each twice what it was measured to take, rounded up to 64 MB and at
-    least 128 MB."""
-    [rule] = [
-        each
-        for each in form("build")["limits_from"]["memory_mb"]
-        if each.get("input") == "language"
-    ]
-    return int(rule["values"][language]) * 1024
+    return RECIPES[language].memory_mb * 1024
 
 
 def start_of(language: str, program: Path) -> str | None:

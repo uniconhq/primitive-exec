@@ -18,14 +18,11 @@ from typing import Any
 
 import pytest
 from jsonschema import Draft202012Validator
-from referencing import Registry, Resource
 
 from support import (
     NAME,
     ROOT,
     RUN_DOCUMENT,
-    SCHEMA_VERSION,
-    SIBLING_SCHEMA,
     USERNS,
     Check,
     RunImage,
@@ -123,39 +120,23 @@ def docker(*arguments: str) -> str:
     return done.stdout
 
 
-@pytest.fixture(scope="session")
-def schema() -> dict[str, Any]:
-    """Forge's primitive.schema.json, when it has contract version 6."""
-    named = os.environ.get("PRIMITIVE_SCHEMA")
-    path = Path(named) if named else SIBLING_SCHEMA
-    if not path.is_file():
-        pytest.skip("no primitive.schema.json; set PRIMITIVE_SCHEMA")
-    document: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
-    outputs = document.get("$defs", {}).get("outputs_file", {})
-    version = outputs.get("properties", {}).get("schema_version", {})
-    if SCHEMA_VERSION not in version.get("enum", [version.get("const")]):
-        pytest.skip(f"{path} has no version {SCHEMA_VERSION} contract")
-    return document
+OUTPUTS = Draft202012Validator(
+    json.loads((ROOT / "contract/outputs.schema.json").read_text(encoding="utf-8"))
+)
 
 
 @pytest.fixture
-def check(schema: dict[str, Any]) -> Check:
-    """Validate a document against one part of the contract.
-
-    For `outputs_file`, every entry must also carry each output the
-    declaration names as required, and nothing it does not name but the
-    `values` of the manifest it was given.
+def check() -> Check:
+    """Hold an `outputs.json` to `contract/outputs.schema.json`. Every entry
+    must also carry each output the declaration names as required, and nothing
+    it does not name but the `values` of the manifest it was given.
     """
-    registry: Registry[Any] = Registry().with_resource(
-        schema["$id"], Resource.from_contents(schema)
-    )
 
     def validate(
-        document: dict[str, Any], part: str, values: frozenset[str] = frozenset()
+        document: dict[str, Any], values: frozenset[str] = frozenset()
     ) -> None:
-        reference = {"$ref": f"{schema['$id']}#/$defs/{part}"}
-        Draft202012Validator(reference, registry=registry).validate(document)
-        if part != "outputs_file" or "error" in document:
+        OUTPUTS.validate(document)
+        if "error" in document:
             return
         declared = declaration()["outputs"]
         required = {name for name, port in declared.items() if not port.get("optional")}
@@ -173,26 +154,19 @@ def check(schema: dict[str, Any]) -> Check:
 
 
 @pytest.fixture
-def programs_check(schema: dict[str, Any]) -> Check:
-    """Validate a document against one part of the contract.
-
-    For `outputs_file`, every entry must also carry `outcome` and, for each
-    program named in `programs`, each fact the several-programs form names
-    as required, and nothing else but the optional facts and
-    that program's `values`, as `<name>.<value>`.
+def programs_check() -> Check:
+    """Hold an `outputs.json` to `contract/outputs.schema.json`. Every entry
+    must also carry `outcome` and, for each program named in `programs`, each
+    fact the several-programs form names as required, and nothing else but the
+    optional facts and that program's `values`, as `<name>.<value>`.
     """
-    registry: Registry[Any] = Registry().with_resource(
-        schema["$id"], Resource.from_contents(schema)
-    )
 
     def validate(
         document: dict[str, Any],
-        part: str,
         programs: dict[str, frozenset[str]] | None = None,
     ) -> None:
-        reference = {"$ref": f"{schema['$id']}#/$defs/{part}"}
-        Draft202012Validator(reference, registry=registry).validate(document)
-        if part != "outputs_file" or "error" in document:
+        OUTPUTS.validate(document)
+        if "error" in document:
             return
         declared = declaration("programs")
         facts = declared["inputs"]["programs"]["outputs"]

@@ -1,6 +1,6 @@
 """The image as a grading job's container: it has what the job's own steps
-need, and runs a step job's exec step, seal and upload as forge writes them
-(fixtures/jobs/), each its own process in the one container.
+need, and runs a step job's exec step and seal as `contract/jobs/` gives them,
+each its own process in the one container.
 """
 
 import json

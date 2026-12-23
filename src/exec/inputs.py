@@ -21,6 +21,7 @@ ALONE_RUN = "alone"
 """The run a step done once, not per run, is read as."""
 VALUE_NAME = re.compile(r"[a-z][a-z0-9_]{0,63}")
 STDOUT = "stdout"
+MB = 1024 * 1024
 VALUE_KEYS = frozenset(
     {"type", "optional", "better", "at_least", "at_most", "outcomes"}
 )
@@ -130,12 +131,23 @@ class Item:
     alone: bool = False
     """Whether the item is a step done once, not per run, answered with
     `outputs` alone."""
+    runs: int = 1
+    """The runs the step was planned for, those it leaves out too."""
 
     @property
     def sources(self) -> tuple[Source, ...]:
         if self.source is not None:
             return (self.source,)
         return tuple(entry.source for entry in self.programs)
+
+    @property
+    def output_limit(self) -> int:
+        """The most bytes each program may print and leave: an equal share
+        of what the step's may together, up to a program's own most. By the
+        planned runs, so it is the same for every submission."""
+        limits = form(self.form)["limits"]
+        share = limits["output_mb"] * MB // (self.runs * len(self.programs))
+        return int(min(share, limits["program_output_mb"] * MB))
 
 
 def read_item(run: str, number: int, ports: dict[str, Any]) -> Item:

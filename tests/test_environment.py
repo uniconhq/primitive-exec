@@ -233,7 +233,7 @@ def test_a_folder_links_its_files_from_the_store_lists_its_entries_and_is_reused
     assert [path.name for path in stored.parent.iterdir()] == [WHEEL]
     assert [wheel for _, wheel in installs.wheels] == [stored]
     wheel.unlink()
-    assert assembled(root, lock, "ipynb") == folder
+    assert assembled(root, lock, "python") == folder
     assert len(installs.wheels) == 1
     changed = stored.stat().st_ctime_ns
     cache.TOOLCHAIN.write_text(NEWER + "\n")

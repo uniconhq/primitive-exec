@@ -54,7 +54,8 @@ def prepare(root: Path, env: Mapping[str, str]) -> list[Item] | None:
             ports = step.item(index, run)
         except StoppedError:
             continue
-        items.append(read_item(run, len(items) + 1, ports))
+        item = read_item(run, len(items) + 1, ports)
+        items.append(replace(item, runs=len(step.runs)))
     return items or None
 
 

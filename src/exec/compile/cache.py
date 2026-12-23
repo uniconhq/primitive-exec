@@ -32,6 +32,10 @@ CAP_VARIABLE = "UNICON_CACHE_CAP_BYTES"
 DISK_FREE_SHARE = 0.1
 """Other files may fill the disk too, so eviction goes on while less than
 this share is free, though the cache is within its cap."""
+MEASURED_EVERY = 50
+"""Measuring the cache reads every file's size, seconds with many toolchains,
+so new programs alone have it measured once in this many. They may take it
+that many times 32 MB past its cap."""
 FOLDERS = ("programs", "envs")
 """Where each folder is a compiled program or an environment, its mtime when
 a step last used it."""
@@ -69,7 +73,7 @@ def exclusive() -> Iterator[None]:
     """Give the block the whole cache, once no other step uses it. The kernel
     releases the lock of a step that died, so an unfinished folder found here
     was left by such a step, and is deleted. The cache is measured only after
-    something was added to it."""
+    something was added to it, but for a few small programs (`MEASURED_EVERY`)."""
     limit = cap()
     try:
         lock = os.open(CACHE / "lock", os.O_RDONLY | os.O_CREAT, 0o444)
@@ -93,12 +97,15 @@ def exclusive() -> Iterator[None]:
             discard(left)
         if disk_short():
             make_room(limit)
-        before = set(finished(*FOLDERS, *STORE))
+        before = set(finished("envs", *STORE))
+        held = len(finished("programs"))
         try:
             yield
         finally:
             try:
-                if set(finished(*FOLDERS, *STORE)) - before:
+                now = len(finished("programs"))
+                many = now // MEASURED_EVERY > held // MEASURED_EVERY
+                if many or set(finished("envs", *STORE)) - before:
                     make_room(limit)
             except OSError as error:
                 # The runs have ended, so their results stand.

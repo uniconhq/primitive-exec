@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 
+import write_languages
 from exec import box
 from exec.compile import (
     build,
@@ -1613,3 +1614,12 @@ def test_a_jvm_compilers_heap_is_half_its_build_memory(tmp_path: Path) -> None:
         this = recipes.Compile(sources, tmp_path, tmp_path, tmp_path, bare(), memory_mb)
         heaps[name] = [arg for arg in own.command(this) or [] if "-Xmx" in arg]
     assert heaps == {"java": ["-J-Xmx128m"], "kotlin": ["-J-Xmx800m"]}
+
+
+def test_the_declaration_lists_the_languages_the_recipes_hold() -> None:
+    """Else run `scripts/write_languages.py`."""
+    text = write_languages.DECLARATION.read_text()
+    assert text == write_languages.written(text)
+    for recipe in recipes.RECIPES.values():
+        assert {recipe.uses, recipe.companion} <= {None, *recipes.RECIPES}
+        assert bool(recipe.tool and recipe.versions) != bool(recipe.uses)

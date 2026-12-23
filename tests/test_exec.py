@@ -157,10 +157,7 @@ def test_each_languages_build_memory_is_declared_beside_the_room(form: str) -> N
     room beside it; with nothing to raise it, the room alone."""
     document = declaration(form)
     [rule] = [rule for rule in document["limits_from"]["memory_mb"] if "values" in rule]
-    assert set(rule["values"]) == set(recipes.RECIPES)
-    assert rule["values"] == {
-        name: recipes.build_memory_kb(name) // 1024 for name in recipes.RECIPES
-    }
+    assert rule["values"] == "languages"
     assert rule["add"] == document["limits"]["memory_mb"] == box.room_kb() // 1024
 
 
@@ -676,17 +673,6 @@ def built_as(monkeypatch: pytest.MonkeyPatch, content: bytes) -> None:
         return Built("", work / "program")
 
     monkeypatch.setattr(programs, "build", build)
-
-
-def test_a_program_in_no_known_format_is_an_error(
-    boxes: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A program exec cannot run is the step failing, not the contestant."""
-    built_as(monkeypatch, b"#!/bin/sh\n")
-    batch_inputs(tmp_path, "", [("main-1", "")], language="c")
-    stepped(tmp_path)
-    result = json.loads((tmp_path / "outputs.json").read_text())
-    assert "not a native executable" in result["error"]
 
 
 def test_every_outcome(run: Any, tmp_path: Path) -> None:
@@ -2120,8 +2106,8 @@ MB = 1024 * 1024
 @pytest.mark.parametrize(
     ("left", "outcome"),
     [
-        (shared.OUTPUT_LIMIT - 16 * MB - 4, "finished"),
-        (shared.OUTPUT_LIMIT - 16 * MB - 3, "output_limit"),
+        (16 * MB - 4, "finished"),
+        (16 * MB - 3, "output_limit"),
     ],
     ids=["fits", "over"],
 )
@@ -2142,6 +2128,16 @@ def test_what_is_printed_and_left_share_the_output_limit(
         assert (folder / "left").stat().st_size == left
     else:
         assert names == ["stdout"]
+
+
+def test_the_runs_of_a_step_share_its_output(run: Any) -> None:
+    """Each of 96 runs may print and leave 16 MB of its 1,536."""
+    items = [(f"main-{n}", "double\n1\n") for n in range(3, 97)]
+    items += [("main-1", f"outbox-size\n{16 * MB - 4} 0\n")]
+    items += [("main-2", f"outbox-size\n{16 * MB - 3} 0\n")]
+    outputs = by_run(run(items, cpu_time_limit=4, memory_limit=128))
+    assert outputs["main-1"]["ended"] == "finished"
+    assert outputs["main-2"]["ended"] == "output_limit"
 
 
 @pytest.mark.parametrize(

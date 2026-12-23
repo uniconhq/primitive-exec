@@ -365,6 +365,24 @@ def test_stops_others_stops_them_however_it_ends(run: Any) -> None:
     assert facts["b"]["ended_at"] < 2000
 
 
+def test_a_program_stopped_while_its_box_starts_is_stopped(tmp_path: Path) -> None:
+    """isolate 2.7 says this when a stop reaches it as it waits for its box."""
+    (tmp_path / "meta").write_text(
+        "status:XX\n"
+        "message:Proxy failed before it passed box_pid: Interrupted system call\n"
+        "killed:1\n"
+    )
+    entry = inputs.Entry("b", inputs.Source((), "python", None, LOCKED), 64)
+    folder, meta = tmp_path / "box", tmp_path / "meta"
+    each = programs.Running(
+        entry, 1, None, folder, folder, meta, folder, limit=1, files=1
+    )
+    with pytest.raises(shared.PrimitiveError, match="could not run the program b"):
+        programs.finish(each, 2)
+    each.stopped_by = "a"
+    assert programs.finish(each, 2).interrupted
+
+
 def test_a_program_ending_without_stops_others_leaves_the_others(run: Any) -> None:
     programs = {
         "a": program("leave"),

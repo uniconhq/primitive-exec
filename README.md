@@ -36,8 +36,9 @@ form's program did not finish) or `compile_error`.
 Every program gets an empty, writable outbox, `/box/out`. Its `output` is
 a folder holding `stdout`, what it printed, and every plain file and
 folder it left in its outbox. Links, FIFOs and other special files are
-left out. Each program may print and leave 32 MB, and a run's programs may
-leave 1000 files and folders, each an equal share of them. Over that it
+left out. Each program may print and leave 32 MB, or less in a step of many
+runs, whose programs share 1,536 MB equally. A run's programs may leave
+1000 files and folders, each an equal share of them. Over that it
 ends `output_limit`, and only the first 1 MB of `stdout` is kept; the same
 goes for one that leaves something forge would refuse as an upload: a name
 with a `:` or a line break in it (`outbox_name_ok` in
@@ -71,24 +72,23 @@ What is here:
   a step from the job's environment.
 - `src/box-launch.c`: the box launcher every program starts through.
 - `Dockerfile`: the image, `ghcr.io/uniconhq/primitive-exec`.
-- `primitive.yaml`: the declaration forge reads to check workflows,
-  from a copy of its own.
+- `primitive.yaml`: the declaration forge reads to check workflows, from
+  this image, which deploy mounts beside it. Its `languages` are written
+  from the recipes by `scripts/write_languages.py`.
+- `contract/`: the jobs exec runs and what it writes in `outputs.json`,
+  which forge is held to (see below).
 - `tests/`: unit tests, and image tests that run the image on Docker.
-  `tests/fixtures/jobs/` holds forge's files for the jobs the tests lay
-  out, copied from forge's own test fixtures.
 
 ## Running it locally
 
-You need Python 3.14, [uv](https://docs.astral.sh/uv/) and Docker. Some
-checks read from a `forge` checkout next to this one: its
-`primitive.schema.json`, and its own parser, which checks `primitive.yaml`.
+You need Python 3.14, [uv](https://docs.astral.sh/uv/) and Docker, and no
+other Unicon repo.
 
 ```
 uv sync --locked
 uv run ruff format --check .
 uv run ruff check .
 uv run mypy
-uv run --project ../forge unicon-forge check-primitive primitive.yaml
 uv run pytest -m "not image"
 uv run pytest -m image
 ```
@@ -123,18 +123,37 @@ tag such as `v5.0.1`. The tag runs `.github/workflows/release.yaml`, which:
 - makes a GitHub release with `images.json` (the image by tag and digest)
   and `primitive.yaml`.
 
-Then pin that image in the deploy repo's `images.json`, and copy
-`primitive.yaml` to forge's `forge/domain/exec.yaml`.
+Then pin that image in the deploy repo's `images.json`.
+
+## What other repos use
+
+These are all another repo may read; the rest is free to change. Nothing
+here reads another repo. Forge's tests compare forge with each of the first
+five, so change one here first and then forge, on a branch of the same name.
+
+- `primitive.yaml`: the ports, limits and languages. Forge reads it when it
+  starts.
+- `contract/jobs/`: the jobs exec is tested on, with only what reaches exec:
+  its own step, the lines run in its image, and what a call passes on. Forge
+  writes each of these into its own jobs.
+- `contract/outputs.schema.json`: the shape of `outputs.json`, which the
+  image tests hold exec to.
+- `read_manifest`, `own_names`, `VALUE_NAME`, `VALUE_KEYS` and
+  `Item.output_limit` in `exec.inputs`: how exec reads a `program.yaml` and
+  shares a step's output, which forge works out too.
+- `read` in `exec.values`, and the kinds it gives: how exec reads what a job
+  gives each input, which forge writes.
+- The image, which deploy runs, and a release's `images.json`, which deploy
+  pins it by.
 
 ## Before you change things
 
-- Forge reads exec's ports from its own copy of `primitive.yaml`, and
-  deploy runs the image of the same release. A change to the ports goes
-  to both, and needs a new major.
-- A change to how forge writes a step job goes into `tests/fixtures/jobs/`
-  too, copied from forge's `tests/fixtures/ci_files/`.
-- CI and release check out forge's `main` beside this repo, so a change
-  to forge's rules for a declaration shows here at the next run.
+- A language is its one recipe in `src/exec/compile/recipes.py`: its name,
+  toolchain, versions, memory, compile and run. After a change there, run
+  `PYTHONPATH=src uv run scripts/write_languages.py`. Forge needs no change,
+  unless the language's packages come from somewhere new.
+- Forge reads exec's ports from the `primitive.yaml` in the image it grades
+  with. A change to the ports needs a new major.
 - `primitive.yaml` names no image. Deploy picks it, and the runner's
   labels name it.
 - exec refuses to start under root Docker, and needs `UNICON_BOX_USERS`

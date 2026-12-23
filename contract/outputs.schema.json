@@ -1,0 +1,148 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "outputs.json",
+  "description": "What exec writes in outputs.json. Forge reads it, and its tests compare this with the rules it reads it by.",
+  "type": "object",
+  "required": [
+    "schema_version"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 6
+    },
+    "outputs": {
+      "$ref": "#/$defs/output_values"
+    },
+    "batch": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "run",
+          "outputs"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "run": {
+            "$ref": "#/$defs/run_id"
+          },
+          "outputs": {
+            "$ref": "#/$defs/output_values"
+          }
+        }
+      }
+    },
+    "error": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "oneOf": [
+    {
+      "required": [
+        "outputs"
+      ],
+      "not": {
+        "required": [
+          "batch"
+        ]
+      }
+    },
+    {
+      "required": [
+        "batch"
+      ],
+      "not": {
+        "required": [
+          "outputs"
+        ]
+      }
+    },
+    {
+      "required": [
+        "error"
+      ],
+      "not": {
+        "anyOf": [
+          {
+            "required": [
+              "outputs"
+            ]
+          },
+          {
+            "required": [
+              "batch"
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "$defs": {
+    "output_values": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)?$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/value"
+      }
+    },
+    "value": {
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "$ref": "#/$defs/file"
+        },
+        {
+          "$ref": "#/$defs/folder"
+        }
+      ]
+    },
+    "file": {
+      "type": "object",
+      "required": [
+        "file"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "file": {
+          "type": "string",
+          "pattern": "^(in|out)(/(?!\\.\\.?(/|$))[^/\\u0000]+)+$"
+        }
+      }
+    },
+    "folder": {
+      "type": "object",
+      "required": [
+        "folder"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "folder": {
+          "type": "string",
+          "pattern": "^(in|out)(/(?!\\.\\.?(/|$))[^/\\u0000]+)+$"
+        }
+      }
+    },
+    "run_id": {
+      "type": "string",
+      "maxLength": 255,
+      "pattern": "^[A-Za-z0-9_-]+$",
+      "not": {
+        "type": "string",
+        "pattern": "\\n$"
+      }
+    }
+  }
+}

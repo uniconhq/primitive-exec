@@ -31,6 +31,7 @@ from exec.compile import cache, environment
 
 cache.CACHE, root = Path(sys.argv[1]), Path(sys.argv[2])
 cache.disk_short = lambda: False
+cache.MEASURED_EVERY = 1
 
 def say(word):
     print(word, flush=True)
@@ -349,6 +350,23 @@ def test_a_step_makes_room_first_when_the_disk_is_short(
     for _ in range(2):
         with cache.exclusive():
             assert names(programs) == sorted(KEYS[name] for name in "bcd")
+
+
+def test_new_programs_alone_have_the_cache_measured_once_in_many(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    measured: list[int] = []
+    monkeypatch.setattr(cache, "MEASURED_EVERY", 3)
+    monkeypatch.setattr(cache, "disk_short", lambda: False)
+    monkeypatch.setattr(cache, "make_room", measured.append)
+    seen = []
+    for age, name in enumerate("abcd"):
+        with cache.exclusive():
+            a_program(root, name, age=age)
+        seen.append(len(measured))
+    with cache.exclusive():
+        an_entry(root, "python")
+    assert [*seen, len(measured)] == [0, 0, 1, 1, 2]
 
 
 def test_past_its_cap_compiled_programs_go_by_last_use(root: Path) -> None:

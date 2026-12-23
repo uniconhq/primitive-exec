@@ -13,7 +13,7 @@ from stat import S_ISDIR, S_ISREG
 
 from exec.box import Run
 from exec.inputs import Declared
-from exec.shared import KEPT_OVER_LIMIT, OUTBOX_PATH, OUTPUT_LIMIT, outbox_name_ok
+from exec.shared import KEPT_OVER_LIMIT, OUTBOX_PATH, outbox_name_ok
 
 STDOUT = "stdout"
 """The file in a program's copied outbox that holds what it printed."""
@@ -184,16 +184,15 @@ def shown_bytes(content: bytes) -> str:
     return repr(text + "...") if len(content) > 24 else repr(text)
 
 
-def gather(outbox: Path, target: Path, over: bool, files: int) -> bool:
+def gather(outbox: Path, target: Path, limit: int, files: int) -> bool:
     """Put what a run left in `outbox` in `target`, beside what it printed,
-    and say whether it kept to its output limit, which printing alone may
-    have passed (`over`). Of a run that did not, only the start of what it
-    printed is kept."""
+    and say whether it kept to its output limit, `limit` bytes of both. Of a
+    run that did not, only the start of what it printed is kept."""
     stdout = target / STDOUT
     printed = stdout.stat().st_size
-    if not over and copy_outbox(outbox, target, OUTPUT_LIMIT - printed, files):
+    if printed <= limit and copy_outbox(outbox, target, limit - printed, files):
         return True
-    os.truncate(stdout, min(printed, KEPT_OVER_LIMIT))
+    os.truncate(stdout, min(printed, limit, KEPT_OVER_LIMIT))
     return False
 
 

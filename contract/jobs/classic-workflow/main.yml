@@ -1,0 +1,34 @@
+jobs:
+  solution:
+    steps:
+    - name: unicon/exec
+      run: /usr/local/bin/exec step
+      continue-on-error: true
+      env:
+        RUNS: ${{ toJSON(fromJSON(inputs.run).runs) }}
+        UNICON_STEP_MEMORY_MB: ${{ fromJSON(inputs.run).memory[format('{0}solution', inputs.prefix)] }}
+        TYPES: '{"environment": "file", "program": "folder", "language": "enum", "entry": "text", "data": "named_files", "manifest": "file", "cpu_time_limit": "number", "wall_time_limit": "number", "memory_limit": "number", "gpus": "number", "gpu_memory": "number", "programs": {"environment": "file", "program": "folder", "language": "enum", "entry": "text", "data": "named_files", "manifest": "file", "cpu_time_limit": "number", "wall_time_limit": "number", "memory_limit": "number", "gpus": "number", "gpu_memory": "number", "stops_others": "boolean"}, "links": "links"}'
+        PORT_program/0: ${{ inputs.code }}
+        PORT_language: ${{ inputs.language }}
+        PORT_data/input: ${{ inputs.input }}
+        PORT_cpu_time_limit: ${{ inputs.time_limit }}
+        PORT_memory_limit: ${{ inputs.memory_limit }}
+        PORT_environment: '{"task": "/lock.json", "set": "task"}'
+    - run: find step -path step/in -prune -o -type d -o -type f -links 1 -o -print -exec false {} +
+  compare:
+    steps:
+    - name: unicon/exec
+      run: /usr/local/bin/exec step
+      continue-on-error: true
+      env:
+        RUNS: ${{ toJSON(fromJSON(inputs.run).runs) }}
+        UNICON_STEP_MEMORY_MB: ${{ fromJSON(inputs.run).memory[format('{0}compare', inputs.prefix)] }}
+        TYPES: '{"environment": "file", "program": "folder", "language": "enum", "entry": "text", "data": "named_files", "manifest": "file", "cpu_time_limit": "number", "wall_time_limit": "number", "memory_limit": "number", "gpus": "number", "gpu_memory": "number", "programs": {"environment": "file", "program": "folder", "language": "enum", "entry": "text", "data": "named_files", "manifest": "file", "cpu_time_limit": "number", "wall_time_limit": "number", "memory_limit": "number", "gpus": "number", "gpu_memory": "number", "stops_others": "boolean"}, "links": "links"}'
+        PORT_program/0: '{"workflow": "/diff/"}'
+        PORT_language: '"python"'
+        PORT_manifest: '{"workflow": "/diff/program.yaml"}'
+        PORT_cpu_time_limit: '"3"'
+        PORT_memory_limit: '"256"'
+        PORT_data/output: '{"step": "${{ inputs.prefix }}solution", "output": "output"}'
+        PORT_data/answer: ${{ inputs.answer }}
+        PORT_environment: '{"task": "/lock.json", "set": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"}'

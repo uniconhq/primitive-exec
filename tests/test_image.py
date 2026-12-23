@@ -13,7 +13,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 
 from support import (
     BOX_USERS,
@@ -23,7 +22,6 @@ from support import (
     PROGRAM,
     ROOT,
     SCORE,
-    SIBLING_DIFF,
     STEP_MEMORY_MB,
     Check,
     RunImage,
@@ -143,7 +141,7 @@ def test_python_runs_reach_every_outcome(
     ]
     batch_inputs(work, binary, items, 0.5, 64)
     result = run_image(work)
-    check(result, "outputs_file")
+    check(result)
     outputs = by_run(result)
     assert outcomes(outputs) == {
         "samples-ok": "finished",
@@ -176,7 +174,7 @@ def test_a_run_given_alone_is_answered_alone(
     runs = batch_ports(work, PROGRAM, [("main-1", "double\n21\n")], 0.5, 64)
     write_step(work, runs, batched=False)
     result = run_image(work)
-    check(result, "outputs_file")
+    check(result)
     assert "batch" not in result and result["outputs"]["ended"] == "finished"
     assert printed(work, result["outputs"]) == "42\n"
 
@@ -228,7 +226,7 @@ def test_a_program_given_a_manifest_that_crashes_gives_no_values(
     items = [("main-1", "values\nscore 1"), ("main-2", "values-then-fail\n")]
     batch_inputs(work, PROGRAM, items, manifest=SCORE)
     result = run_image(work)
-    check(result, "outputs_file", frozenset({"score"}))
+    check(result, frozenset({"score"}))
     outputs = by_run(result)
     assert (outputs["main-1"]["ended"], outputs["main-1"]["score"]) == ("finished", 1)
     assert outputs["main-2"]["ended"] == "crashed"
@@ -247,7 +245,7 @@ def test_an_outbox_comes_back_as_the_output_folder(
     work = tmp_path / "work"
     batch_inputs(work, PROGRAM, [("main-1", "outbox\n")])
     result = run_image(work)
-    check(result, "outputs_file")
+    check(result)
     outputs = by_run(result)["main-1"]
     assert outputs["ended"] == "finished"
     assert outputs["output"] == {"folder": "out/1/output"}
@@ -503,7 +501,7 @@ def test_data_is_bound_read_only_at_data(
     items = [("main-1", "named\nanswer\n")]
     batch_inputs(work, binary, items, data=data)
     result = run_image(work)
-    check(result, "outputs_file")
+    check(result)
     outputs = by_run(result)
     assert printed(work, outputs["main-1"]).splitlines() == [
         "answer 0o444 3 42",
@@ -708,7 +706,7 @@ def test_a_cpp_program_compiles_and_runs(
     ]
     batch_inputs(work, binary, items, 1.0, 64, language=language)
     result = run_image(work)
-    check(result, "outputs_file")
+    check(result)
     outputs = by_run(result)
     assert outcomes(outputs) == {
         "main-ok": "finished",
@@ -961,107 +959,13 @@ def test_a_checker_in_each_language_writes_its_values(
         work, binary, items, 2.0, 256, data=data, manifest=CHECKED, language=language
     )
     result = run_image(work)
-    check(result, "outputs_file", frozenset(CHECKED["values"]))
+    check(result, frozenset(CHECKED["values"]))
     outputs = by_run(result)
     for run, verdict, score in (("main-same", "0", 1), ("main-differs", "1", 0)):
         assert outputs[run]["ended"] == "finished"
         assert (outputs[run]["verdict"], outputs[run]["score"]) == (verdict, score)
         assert outputs[run]["message"] == f"{language} judged"
         assert "values_error" not in outputs[run]
-
-
-DIFF_CASES = [
-    (b"1 2 3\n", b"1 2 3\n", True),
-    (b"1 2 3", b"1 2 3\n", True),
-    (b"1 2 3   \t\n", b"1 2 3\n", True),
-    (b"1 2 3\r\n4\r\n", b"1 2 3\n4\n", True),
-    (b"yes\n\n\n", b"yes\n", True),
-    (b"yes\n", b"yes\n\n  \n", True),
-    (b"", b"\n\n", True),
-    (b"", b"", True),
-    (b" 1 2 3\n", b"1 2 3\n", True),
-    (b"1  2 3\n", b"1 2 3\n", True),
-    (b"a\n\nb\n", b"a\nb\n", True),
-    (b"\n\nyes\n", b"yes\n", True),
-    (b"1\n2\n3\n", b"1 2 3\n", True),
-    (b"1 2 3\n", b"1 2 4\n", False),
-    (b"a\n", b"a\nb\n", False),
-    (b"", b"0\n", False),
-    (b"12 3\n", b"1 23\n", False),
-]
-"""diff-check@v2's cases and two more, each an output, an answer and whether
-they match by words, as classic@v5 compares: leading whitespace, inner
-spacing and blank lines, which counted for diff-check, count no more."""
-
-
-def diff_script() -> tuple[str, dict[str, Any]]:
-    """The diff script of unicon/classic@v5 and its manifest in JSON, from
-    `DIFF_SCRIPT` or a deploy checkout beside this one."""
-    folder = Path(os.environ.get("DIFF_SCRIPT", SIBLING_DIFF))
-    if not (folder / "diff.py").is_file():
-        pytest.skip("no diff script; set DIFF_SCRIPT to its folder")
-    manifest: dict[str, Any] = yaml.safe_load((folder / "program.yaml").read_text())
-    return (folder / "diff.py").read_text(), manifest
-
-
-def test_the_diff_script_compares_words(
-    tmp_path: Path, run_image: RunImage, check: Check
-) -> None:
-    """Run through exec given its manifest, the script finishes each case
-    with the program's output as a folder holding `stdout`: `accepted` and
-    a score of 1 when the words match, and `wrong_answer` and 0 when they
-    do not."""
-    source, manifest = diff_script()
-    binary, language = {"diff.py": source}, "python"
-    work = tmp_path / "work"
-    items = [(f"case-{n}", "") for n in range(len(DIFF_CASES))]
-    data: dict[str, dict[str, Any]] = {
-        run: {"output": {"stdout": output}, "answer": answer}
-        for (run, _), (output, answer, _) in zip(items, DIFF_CASES, strict=True)
-    }
-    batch_inputs(
-        work, binary, items, 2.0, 64, data=data, manifest=manifest, language=language
-    )
-    result = run_image(work)
-    check(result, "outputs_file", frozenset({"verdict", "score"}))
-    outputs = by_run(result)
-    for (run, _), (_, _, matches) in zip(items, DIFF_CASES, strict=True):
-        assert outputs[run]["ended"] == "finished", run
-        assert (outputs[run]["verdict"], outputs[run]["score"]) == (
-            ("accepted", 1) if matches else ("wrong_answer", 0)
-        ), run
-
-
-def test_the_diff_script_compares_the_largest_output_in_little_memory(
-    tmp_path: Path, run_image: RunImage
-) -> None:
-    """A 16 MB output against a 24 MB answer, both data, is read in blocks:
-    the script holds a few megabytes, as diff-check did."""
-    source, manifest = diff_script()
-    binary, language = {"diff.py": source}, "python"
-    work = tmp_path / "work"
-    large = b"1\n" * (8 * 1024 * 1024)
-    answer = large.replace(b"\n", b" \n")
-    data: dict[str, dict[str, Any]] = {
-        "case-1": {"output": {"stdout": large}, "answer": answer}
-    }
-    batch_inputs(
-        work,
-        binary,
-        [("case-1", "")],
-        4.0,
-        64,
-        data=data,
-        manifest=manifest,
-        language=language,
-    )
-    outputs = by_run(run_image(work))["case-1"]
-    assert (outputs["ended"], outputs["verdict"], outputs["score"]) == (
-        "finished",
-        "accepted",
-        1,
-    )
-    assert outputs["memory_kb"] < 32 * 1024
 
 
 def test_on_root_docker_the_image_refuses_to_start(

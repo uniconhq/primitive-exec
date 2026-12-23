@@ -2,6 +2,7 @@
 several side by side joined by pipes."""
 
 import contextlib
+import errno
 import os
 import select
 import shutil
@@ -12,7 +13,7 @@ import threading
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import IO, BinaryIO
+from typing import IO
 
 from exec.box import (
     BOX_CGROUPS,
@@ -48,7 +49,7 @@ from exec.compile.recipes import (
 )
 from exec.inputs import WALL_CLOCK, Entry, Item, Source
 from exec.report import STDOUT, gather, judge, values, write_json
-from exec.shared import OUTBOX_FILES, OUTPUT_LIMIT, PrimitiveError
+from exec.shared import OUTBOX_FILES, PrimitiveError
 
 BOX = 0
 """The box every item of the one-program form runs in, made afresh each
@@ -103,7 +104,10 @@ def run_batch(root: Path, items: list[Item]) -> list[dict[str, object]]:
         key=lambda source: (str(source.environment), source.language),
     )
     locks = {
-        source: read_lock(source.environment, source.language) for source in sources
+        source: read_lock(
+            source.environment, recipe(source.language).uses or source.language
+        )
+        for source in sources
     }
     check_room(memory_kb, max(build_memory_kb(source.language) for source in sources))
     set_up_step(users, memory_kb)
@@ -229,8 +233,8 @@ def run_item(
         for name in BOX_FOLDERS:
             (box / name).mkdir()
             (box / name).chmod(0o1777)
-        run = execute(entry, own, output / STDOUT, scratch, data)
-        fits = gather(box / OUTBOX, output, run.over_output, OUTBOX_FILES)
+        run = execute(entry, own, output / STDOUT, item.output_limit, scratch, data)
+        fits = gather(box / OUTBOX, output, item.output_limit, OUTBOX_FILES)
         run = replace(run, no_inodes=os.statvfs(box).f_ffree == 0, over_output=not fits)
         ended = judge(run, recipe(own.language).out_of_memory)
         outputs: dict[str, object] = {
@@ -268,10 +272,15 @@ def fill_box(item: Item, entry: Entry, own: Compiled, box: Path) -> None:
 
 
 def execute(
-    entry: Entry, program: Compiled, output: Path, scratch: Path, data: Path
+    entry: Entry,
+    program: Compiled,
+    output: Path,
+    limit: int,
+    scratch: Path,
+    data: Path,
 ) -> Run:
     """Run the program of the one-program form in box `BOX` and return what
-    it did. Standard output is a pipe exec reads up to `OUTPUT_LIMIT` and
+    it did. Standard output is a pipe exec reads up to `limit` bytes and
     one byte more, then closes, so output costs the box no memory and a run
     printing on past the limit dies of `SIGPIPE`.
     """
@@ -291,7 +300,7 @@ def execute(
         program.command(entry),
         recipe(program.language),
     )
-    with errors.open("wb") as stderr, output.open("wb") as stdout:
+    with errors.open("wb") as stderr:
         try:
             keeper = subprocess.Popen(
                 command,
@@ -305,8 +314,7 @@ def execute(
             ) from None
         with keeper:
             assert keeper.stdout is not None
-            printed = pump(keeper.stdout.fileno(), stdout, OUTPUT_LIMIT)
-            keeper.stdout.close()
+            keep(keeper.stdout, output, limit)
             code = keeper.wait()
     found = read_meta(meta)
     status = found.get("status", "")
@@ -316,24 +324,9 @@ def execute(
         returncode=exit_code(found, 0 if status == "" else -9),
         cpu_seconds=float(found.get("time", "0")),
         memory_kb=int(found.get("cg-mem", "0")),
-        over_output=printed > OUTPUT_LIMIT,
         out_of_memory=found.get("cg-oom-killed") == "1",
         wall_seconds=float(found.get("time-wall", "0")),
     )
-
-
-def pump(source: int, target: BinaryIO, limit: int) -> int:
-    """Copy what `source` gives into `target`, up to `limit` bytes, and
-    return how many bytes it gave, reading at most one past `limit`: a
-    reader that went on would let a run print without end."""
-    given = 0
-    while given <= limit:
-        chunk = os.read(source, min(1 << 16, limit + 1 - given))
-        if not chunk:
-            break
-        target.write(chunk[: max(0, limit - given)])
-        given += len(chunk)
-    return given
 
 
 FACTS = (
@@ -355,10 +348,11 @@ WALL_CLOCK_MESSAGE = "Time limit exceeded (wall clock)"
 
 @dataclass
 class Running:
-    """One program while the item runs. `files` is the most files and folders
-    its outbox may hold, `seen` says the box's cgroup has been seen holding
-    a process, `ended_at` is in milliseconds from just before the first
-    program started, and `run` is set once its isolate has exited.
+    """One program while the item runs. `limit` is the most bytes it may print
+    and leave, `files` the most files and folders its outbox may hold, `seen`
+    says the box's cgroup has been seen holding a process, `ended_at` is in
+    milliseconds from just before the first program started, and `run` is set
+    once its isolate has exited.
     """
 
     entry: Entry
@@ -368,13 +362,13 @@ class Running:
     output: Path
     meta: Path
     errors: Path
+    limit: int
     files: int
     ends: list[int] = field(default_factory=list)
     keeper: subprocess.Popen[bytes] | None = None
     keeper_fd: int | None = None
     events_fd: int | None = None
     reader: threading.Thread | None = None
-    printed: list[int] = field(default_factory=lambda: [0])
     seen: bool = False
     ended_at: int | None = None
     stopped_by: str | None = None
@@ -418,6 +412,7 @@ def run_programs(
                 output=out / entry.name,
                 meta=scratch / f"meta-{number}",
                 errors=scratch / f"errors-{number}",
+                limit=item.output_limit,
                 files=OUTBOX_FILES // len(item.programs),
             )
             fill_box(item, entry, own, box)
@@ -552,16 +547,22 @@ def start(
     assert keeper.stdout is not None
     each.reader = threading.Thread(
         target=keep,
-        args=(keeper.stdout, each.output / STDOUT, OUTPUT_LIMIT, each.printed),
+        args=(keeper.stdout, each.output / STDOUT, each.limit),
         daemon=True,
     )
     each.reader.start()
     return keeper
 
 
-def keep(source: IO[bytes], target: Path, limit: int, printed: list[int]) -> None:
+def keep(source: IO[bytes], target: Path, limit: int) -> None:
+    """Copy what `source` gives into `target`, up to one byte past `limit`,
+    which says it gave more: a reader that went on would let a run print
+    without end."""
+    room = limit + 1
     with source, target.open("wb") as stream:
-        printed[0] = pump(source.fileno(), stream, limit)
+        while chunk := os.read(source.fileno(), min(1 << 16, room)):
+            stream.write(chunk)
+            room -= len(chunk)
 
 
 def stop_quietly(keeper: subprocess.Popen[bytes]) -> None:
@@ -676,7 +677,7 @@ def reap(each: Running) -> None:
     assert each.reader is not None
     each.reader.join()
     run = finish(each, code)
-    fits = gather(each.box / OUTBOX, each.output, run.over_output, each.files)
+    fits = gather(each.box / OUTBOX, each.output, each.limit, each.files)
     each.run = replace(
         run, no_inodes=os.statvfs(each.box).f_ffree == 0, over_output=not fits
     )
@@ -687,12 +688,14 @@ def reap(each: Running) -> None:
 def finish(each: Running, code: int) -> Run:
     """What a program did, from its isolate's exit `code` and meta file. An
     isolate stopped before it could take a stop as one, which kills it
-    before its box is made, is a program stopped before it ran.
+    before its box is made, or as it waits for its box, which it calls an
+    error, is a program stopped before it ran.
     """
     found = read_meta(each.meta)
     status = found.get("status", "")
     asked = each.stopped_by is not None
-    if asked and code == -signal.SIGTERM and not found:
+    waited = found.get("message", "").endswith(os.strerror(errno.EINTR))
+    if asked and (waited or (code == -signal.SIGTERM and not found)):
         return Run("SG", -signal.SIGKILL, 0.0, 0, interrupted=True)
     check_isolate(code, found, each.errors, f"the program {each.entry.name}")
     interrupted = asked and found.get("message") == INTERRUPTED
@@ -705,7 +708,6 @@ def finish(each: Running, code: int) -> Run:
         returncode=returncode,
         cpu_seconds=float(found.get("time", "0")),
         memory_kb=int(found.get("cg-mem", "0")),
-        over_output=each.printed[0] > OUTPUT_LIMIT,
         out_of_memory=found.get("cg-oom-killed") == "1",
         interrupted=interrupted,
         wall_clock=status == "TO" and found.get("message") == WALL_CLOCK_MESSAGE,

@@ -10,32 +10,20 @@ on:
 # only uploads files.
 permissions: {}
 
-# Laid out as in ci.yaml.
 env:
   IMAGE: ghcr.io/${{ github.repository }}
-  PRIMITIVE_SCHEMA: ${{ github.workspace }}/forge/forge/domain/schemas/primitive.schema.json
 
 jobs:
   check:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    defaults:
-      run:
-        working-directory: primitive-exec
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          path: primitive-exec
           # The ancestry check below needs main's history, not the tag alone:
           # with the whole history the checkout fetches every branch.
           fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: uniconhq/forge
-          ref: main
-          path: forge
           persist-credentials: false
 
       # A release is what deploy pins, so it comes from the reviewed branch.
@@ -68,7 +56,6 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run ruff check .
       - run: uv run mypy
-      - run: uv run --project ../forge --frozen unicon-forge check-primitive primitive.yaml
       - run: uv run pytest -m "not image"
 
       # Built once; the image tests run this image and the next job pushes it.
@@ -79,7 +66,7 @@ jobs:
           PRIMITIVE_IMAGE: primitive-exec:release
 
       # Exactly the tested image, handed to the job that pushes it.
-      - run: docker save -o ../image.tar primitive-exec:release
+      - run: docker save -o image.tar primitive-exec:release
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: image
@@ -150,7 +137,7 @@ jobs:
           cat images.json
 
       # The image, by its tag and digest, is what deploy/images.json pins,
-      # and primitive.yaml at that tag what forge keeps a copy of.
+      # and primitive.yaml at that tag what forge reads from it.
       - uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
         # zizmor: ignore[superfluous-actions] one step writes the body and uploads the files
         with:

@@ -7,7 +7,7 @@ forms:
   one:
     description: Compiles a program once, runs it under limits and records its outbox, time and memory.
     outputs_from: manifest
-    limits: {time_ms: 7000, memory_mb: 64, pids: 160, output_mb: 64, gpus: 0, gpu_memory_mb: 0, once_time_ms: 40000}
+    limits: {time_ms: 7000, memory_mb: 64, pids: 160, output_mb: 1536, program_output_mb: 32, gpus: 0, gpu_memory_mb: 0, once_time_ms: 40000}
     limits_from:
       time_ms:
         - {input: cpu_time_limit, scale: 2000, add: 3000}
@@ -16,7 +16,7 @@ forms:
         - {input: memory_limit, add: 256}
         - input: language
           add: 64
-          values: {c: 192, cpp: 704, java: 256, kotlin: 1600, python: 128, ipynb: 128, javascript: 128, typescript: 704, csharp: 128, rust: 256, r: 512, ruby: 128}
+          values: languages
       gpus:
         - {input: gpus}
       gpu_memory_mb:
@@ -33,7 +33,7 @@ forms:
         description: The program's code, one file or folder or several, put in one folder, where two may not hold the same name.
       language:
         type: enum
-        options: [c, cpp, java, kotlin, python, ipynb, javascript, typescript, csharp, rust, r, ruby]
+        options: languages
         description: The language the program is written in; ipynb is a Jupyter notebook.
       entry:
         type: text
@@ -109,7 +109,7 @@ forms:
   programs:
     description: Compiles programs once, runs them side by side, linked by pipes, each under its own limits, and records how each one ended.
     outputs_from: programs
-    limits: {time_ms: 14000, memory_mb: 64, pids: 1056, output_mb: 512, gpus: 0, gpu_memory_mb: 0, once_time_ms: 40000}
+    limits: {time_ms: 14000, memory_mb: 64, pids: 1056, output_mb: 1536, program_output_mb: 32, gpus: 0, gpu_memory_mb: 0, once_time_ms: 40000}
     limits_from:
       time_ms:
         - {max: programs.cpu_time_limit, scale: 4000, add: 6000}
@@ -118,7 +118,7 @@ forms:
         - {sum: programs.memory_limit, add: 1024}
         - max: programs.language
           add: 64
-          values: {c: 192, cpp: 704, java: 256, kotlin: 1600, python: 128, ipynb: 128, javascript: 128, typescript: 704, csharp: 128, rust: 256, r: 512, ruby: 128}
+          values: languages
       gpus:
         - {max: programs.gpus}
       gpu_memory_mb:
@@ -139,7 +139,7 @@ forms:
             description: The program's code, one file or folder or several, put in one folder, where two may not hold the same name.
           language:
             type: enum
-            options: [c, cpp, java, kotlin, python, ipynb, javascript, typescript, csharp, rust, r, ruby]
+            options: languages
             description: The language the program is written in; ipynb is a Jupyter notebook.
           entry:
             type: text
@@ -243,7 +243,7 @@ forms:
       memory_mb:
         - input: language
           add: 64
-          values: {c: 192, cpp: 704, java: 256, kotlin: 1600, python: 128, ipynb: 128, javascript: 128, typescript: 704, csharp: 128, rust: 256, r: 512, ruby: 128}
+          values: languages
     inputs:
       environment:
         type: file
@@ -256,7 +256,7 @@ forms:
         description: The program's code, one file or folder or several, put in one folder, where two may not hold the same name.
       language:
         type: enum
-        options: [c, cpp, java, kotlin, python, ipynb, javascript, typescript, csharp, rust, r, ruby]
+        options: languages
         description: The language the program is written in; ipynb is a Jupyter notebook.
       entry:
         type: text
@@ -272,3 +272,19 @@ forms:
         once: [compile_error]
         description: Whether the source compiles.
         outcomes: {finished: green, compile_error: purple}
+# Every language, from its recipe in src/exec/compile/recipes.py: run
+# scripts/write_languages.py after a change there. Above, `options: languages`
+# is their names and `values: languages` each one's memory_mb.
+languages:
+  c: {name: C, tool: gcc, tool_name: gcc, versions: ['16'], memory_mb: 192}
+  cpp: {name: C++, tool: gxx, tool_name: gcc, versions: ['16'], memory_mb: 704}
+  java: {name: Java, tool: openjdk, tool_name: OpenJDK, versions: ['25'], packages: maven, memory_mb: 256}
+  kotlin: {name: Kotlin, tool: kotlin, versions: ['2.4'], companion: java, packages: maven, memory_mb: 1600}
+  python: {name: Python, tool: python, versions: ['3.15'], packages: pypi, memory_mb: 128}
+  ipynb: {name: Jupyter notebook, uses: python, memory_mb: 128}
+  javascript: {name: JavaScript, tool: nodejs, tool_name: Node.js, versions: ['26', '24'], packages: npm, memory_mb: 128}
+  typescript: {name: TypeScript, tool: typescript, versions: ['6.0'], companion: javascript, packages: npm, memory_mb: 704}
+  csharp: {name: C#, tool: dotnet, tool_name: .NET, versions: ['10.0'], memory_mb: 128}
+  rust: {name: Rust, tool: rust, versions: ['1.99'], editions: ['2024', '2021', '2018', '2015'], companion: c, memory_mb: 256}
+  r: {name: R, tool: r-base, versions: ['4.6', '4.5'], packages: r, memory_mb: 512}
+  ruby: {name: Ruby, tool: ruby, versions: ['4.0'], memory_mb: 128}

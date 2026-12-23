@@ -30,7 +30,7 @@ package = false
 
 [tool.ruff]
 line-length = 88
-src = ["src", "tests"]
+src = ["src", "tests", "scripts"]
 
 [tool.ruff.lint]
 preview = true
@@ -61,12 +61,12 @@ enable_error_code = [
     "redundant-expr",
     "truthy-bool",
 ]
-files = ["src", "tests"]
-mypy_path = ["src", "tests"]
+files = ["src", "tests", "scripts"]
+mypy_path = ["src", "tests", "scripts"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src", "tests"]
+pythonpath = ["src", "tests", "scripts"]
 addopts = "-q"
 markers = [
     "image: builds the image and runs it on Docker under the harness's sandbox flags",

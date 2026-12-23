@@ -1,6 +1,6 @@
 """exec laying out a step from the job's environment, in this process, in a
-job's workspace. Each step's variables are its job's in forge's goldens
-(fixtures/jobs/), with each `${{ }}` filled as Forgejo fills it.
+job's workspace. Each step's variables are its job's in `contract/jobs/`, with
+each `${{ }}` filled as Forgejo fills it.
 """
 
 import hashlib
@@ -20,14 +20,15 @@ import yaml
 
 from exec import main as entry
 from exec.compile.environment import PLATFORMS, LockedSet, read_lock
-from exec.inputs import Declared, Item
+from exec.inputs import Declared, Entry, Item, Source
 from exec.main import main
 from exec.prepare import PORT, Step
 from exec.shared import PrimitiveError
 
-FIXTURES = Path(__file__).parent / "fixtures" / "jobs"
+JOBS = Path(__file__).parents[1] / "contract" / "jobs"
 RUN = "1704e1d77872"
 """The classic task's one run."""
+MB = 1024 * 1024
 WHOLE = re.compile(r"\$\{\{ (inputs|needs)\.([A-Za-z0-9_.-]+) \}\}")
 
 
@@ -37,8 +38,7 @@ def write(path: Path | str, text: str) -> None:
 
 
 def jobs(case: str, file: str) -> dict[str, Any]:
-    path = FIXTURES / case / ".forgejo/workflows" / file
-    found: dict[str, Any] = yaml.safe_load(path.read_text())["jobs"]
+    found: dict[str, Any] = yaml.safe_load((JOBS / case / file).read_text())["jobs"]
     return found
 
 
@@ -87,7 +87,7 @@ OWN_SET = hashlib.sha256(b"{}").hexdigest()
 """The set of a workflow that names no packages of its own."""
 GRADE = called("classic-task", "grade.yml", "grade", {})
 """The classic task's call of the classic workflow."""
-SEAL = jobs("classic-workflow", "main.yml")["solution"]["steps"][-2]["run"]
+SEAL = jobs("classic-workflow", "main.yml")["solution"]["steps"][-1]["run"]
 """The line a step job runs after exec, before its upload."""
 
 
@@ -533,7 +533,19 @@ def test_a_run_whose_part_the_submission_did_not_give_is_left_out(
     found = prepared(monkeypatch, "solution", inputs, runs=["part-1", "part-2"])
 
     assert runs_of(found) == ["part-1"]
+    assert found["items"][0].runs == 2
     assert first(found)["program"] == ["in/submission/files/code/1"]
+
+
+@pytest.mark.parametrize(
+    ("runs", "programs", "most"),
+    [(48, 1, 32 * MB), (6, 8, 32 * MB), (96, 1, 16 * MB), (96, 2, 8 * MB)],
+)
+def test_a_steps_programs_share_its_output(runs: int, programs: int, most: int) -> None:
+    """Up to 32 MB each."""
+    source = Source((), "python", None, LockedSet(Path("lock.json"), "task", ""))
+    each = tuple(Entry(str(n), source, 64) for n in range(programs))
+    assert Item("main", 1, each, runs=runs).output_limit == most
 
 
 def test_a_task_path_leaving_the_task_is_refused_and_never_logged(
