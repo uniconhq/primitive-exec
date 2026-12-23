@@ -1106,17 +1106,21 @@ def machine_cache(boxes: None) -> Iterator[Path]:
 
 
 @pytest.fixture
-def compile_box(boxes: None, tmp_path: Path) -> Iterator[Path]:
-    """The step set up and the compile box made, as `build` makes it, with
-    an empty prepared copy; give the copy."""
+def compile_box(boxes: None) -> Iterator[box.Box]:
+    """The step set up and the compile box made, as `build` makes it."""
     box.set_up_step(box.box_users(), box.step_memory_kb())
-    copy = tmp_path / "copy"
-    copy.mkdir()
-    with box.fresh_box(build.COMPILE_BOX, build.COMPILE_BOX_KB) as folder:
-        for name in (*box.BOX_FOLDERS, "out"):
-            (folder / name).mkdir()
-            (folder / name).chmod(0o1777)
-        yield copy
+    with box.fresh_box(build.COMPILE_BOX, build.COMPILE_BOX_KB) as made:
+        (made.folder / "out").mkdir()
+        (made.folder / "out").chmod(0o1777)
+        yield made
+
+
+@pytest.fixture
+def copy(tmp_path: Path) -> Path:
+    """An empty prepared copy of a source folder."""
+    made = tmp_path / "copy"
+    made.mkdir()
+    return made
 
 
 def compile_step(
@@ -1151,27 +1155,23 @@ MB = 256 * 1024
 compile environment of its own."""
 
 
-def test_the_log_is_cut_at_its_limit(compile_box: Path, tmp_path: Path) -> None:
+def test_the_log_is_cut_at_its_limit(compile_box: box.Box, copy: Path) -> None:
     command = [PYTHON, "-c", "import sys; sys.stdout.write('e' * 300000)"]
-    tool = build.run_tool(
-        command, compile_box, tmp_path, folder_for("python"), PLAIN, MB
-    )
+    tool = build.run_tool(compile_box, command, copy, folder_for("python"), PLAIN, MB)
     assert tool.ok
     assert tool.log.startswith("e" * shared.LOG_LIMIT + "\n[compile log cut at")
     assert f"{300000 - shared.LOG_LIMIT} more bytes left out" in tool.log
 
 
-def test_the_log_holds_no_nul(compile_box: Path, tmp_path: Path) -> None:
+def test_the_log_holds_no_nul(compile_box: box.Box, copy: Path) -> None:
     """A compiler quotes the source, and forge keeps no text with a NUL."""
     command = [PYTHON, "-c", "print('let a = \\0;')"]
-    tool = build.run_tool(
-        command, compile_box, tmp_path, folder_for("python"), PLAIN, MB
-    )
+    tool = build.run_tool(compile_box, command, copy, folder_for("python"), PLAIN, MB)
     assert tool.log == "let a = \N{REPLACEMENT CHARACTER};\n"
 
 
 def test_a_compiler_that_runs_too_long_is_stopped(
-    compile_box: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    compile_box: box.Box, copy: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(build, "COMPILE_SECONDS", 1)
     command = [
@@ -1179,9 +1179,7 @@ def test_a_compiler_that_runs_too_long_is_stopped(
         "-c",
         "import time; print('started', flush=True); time.sleep(30)",
     ]
-    tool = build.run_tool(
-        command, compile_box, tmp_path, folder_for("python"), PLAIN, MB
-    )
+    tool = build.run_tool(compile_box, command, copy, folder_for("python"), PLAIN, MB)
     assert not tool.ok
     assert (
         tool.log == "started\n\ncompiling took longer than 1 seconds and was stopped\n"
@@ -1189,12 +1187,12 @@ def test_a_compiler_that_runs_too_long_is_stopped(
 
 
 def test_a_compiler_over_its_memory_is_stopped(
-    compile_box: Path, tmp_path: Path
+    compile_box: box.Box, copy: Path
 ) -> None:
     """A compile is held to its recipe's compile memory."""
     command = [PYTHON, "-c", "x = bytearray(256 << 20)"]
     tool = build.run_tool(
-        command, compile_box, tmp_path, folder_for("python"), PLAIN, 64 * 1024
+        compile_box, command, copy, folder_for("python"), PLAIN, 64 * 1024
     )
     assert not tool.ok
     assert tool.log.endswith(
@@ -1203,7 +1201,7 @@ def test_a_compiler_over_its_memory_is_stopped(
 
 
 def test_a_compiler_writing_a_file_over_the_limit_is_stopped(
-    compile_box: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    compile_box: box.Box, copy: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(build, "BINARY_LIMIT", 1024 * 1024)
     command = [
@@ -1212,46 +1210,40 @@ def test_a_compiler_writing_a_file_over_the_limit_is_stopped(
         "import signal; signal.signal(signal.SIGXFSZ, signal.SIG_DFL);"
         " open('/tmp/big', 'wb').write(bytes(2 << 20))",
     ]
-    tool = build.run_tool(
-        command, compile_box, tmp_path, folder_for("python"), PLAIN, MB
-    )
+    tool = build.run_tool(compile_box, command, copy, folder_for("python"), PLAIN, MB)
     assert not tool.ok
     assert tool.log.endswith(shared.TOO_LARGE)
 
 
 def test_a_command_line_too_long_to_start_is_a_compile_error(
-    compile_box: Path, tmp_path: Path
+    compile_box: box.Box, copy: Path
 ) -> None:
     """Paths the contestant chose can make a command too long for the system."""
     command = [PYTHON, "-c", "pass", "x" * (256 * 1024)]
-    tool = build.run_tool(
-        command, compile_box, tmp_path, folder_for("python"), PLAIN, MB
-    )
+    tool = build.run_tool(compile_box, command, copy, folder_for("python"), PLAIN, MB)
     assert not tool.ok
     assert tool.log == "the source folder's paths are too long to compile\n"
 
 
 def test_the_compiler_reads_the_source_and_cannot_change_it(
-    compile_box: Path, tmp_path: Path
+    compile_box: box.Box, copy: Path
 ) -> None:
     """The prepared copy is the compiler's working directory, bound
     read-only, so not even a copy anyone may write changes."""
-    compile_box.chmod(0o777)
-    (compile_box / "main.c").write_text("int main(void) { return 0; }\n")
-    (compile_box / "main.c").chmod(0o666)
+    copy.chmod(0o777)
+    (copy / "main.c").write_text("int main(void) { return 0; }\n")
+    (copy / "main.c").chmod(0o666)
     command = [
         PYTHON,
         "-c",
         "import os; print(os.getcwd(), open('main.c').read().strip(), flush=True);"
         " open('main.c', 'a')",
     ]
-    tool = build.run_tool(
-        command, compile_box, tmp_path, folder_for("python"), PLAIN, MB
-    )
+    tool = build.run_tool(compile_box, command, copy, folder_for("python"), PLAIN, MB)
     assert not tool.ok
     assert tool.log.startswith("/source int main(void) { return 0; }\n")
     assert "Read-only file system" in tool.log
-    assert (compile_box / "main.c").read_text() == "int main(void) { return 0; }\n"
+    assert (copy / "main.c").read_text() == "int main(void) { return 0; }\n"
 
 
 @pytest.mark.parametrize("language", ["c", "cpp", "java", "python"])

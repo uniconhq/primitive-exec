@@ -5,6 +5,7 @@ The tests that run programs need root and isolate, so they run in the
 privileged test container, where `UNICON_TESTS_IN_BOXES` makes a skip a failure.
 """
 
+import io
 import itertools
 import json
 import os
@@ -14,6 +15,7 @@ import signal
 import sys
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -372,15 +374,22 @@ def test_a_program_stopped_while_its_box_starts_is_stopped(tmp_path: Path) -> No
         "message:Proxy failed before it passed box_pid: Interrupted system call\n"
         "killed:1\n"
     )
-    entry = inputs.Entry("b", inputs.Source((), "python", None, LOCKED), 64)
-    folder, meta = tmp_path / "box", tmp_path / "meta"
-    each = programs.Running(
-        entry, 1, None, folder, folder, meta, folder, limit=1, files=1
-    )
+    (tmp_path / "errors").touch()
+
+    def stopping() -> box.Program:
+        keeper = SimpleNamespace(
+            stdout=io.BytesIO(),
+            pid=os.getpid(),
+            send_signal=lambda _: None,
+            wait=lambda: 2,
+        )
+        return box.Program(keeper, -1, tmp_path, "the program b")  # type: ignore[arg-type]
+
     with pytest.raises(shared.PrimitiveError, match="could not run the program b"):
-        programs.finish(each, 2)
-    each.stopped_by = "a"
-    assert programs.finish(each, 2).interrupted
+        stopping().wait()
+    program = stopping()
+    program.stop()
+    assert program.wait().interrupted
 
 
 def test_a_program_ending_without_stops_others_leaves_the_others(run: Any) -> None:
@@ -746,7 +755,7 @@ def test_the_box_launchers_self_test_passes_in_a_box(boxes: None) -> None:
 @pytest.mark.parametrize(
     ("launcher", "told"),
     [
-        ("/bin/false", "Exited with error status 1"),
+        ("/bin/false", "it exited with code 1"),
         ("/usr/bin/env", "--self-test"),
     ],
 )

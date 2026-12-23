@@ -19,6 +19,7 @@ import time
 import traceback
 import zipfile
 from collections.abc import Iterator
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -88,7 +89,6 @@ def run(boxes: None, tmp_path: Path) -> Any:
 def make_run(**changes: Any) -> box.Run:
     """A run that exited cleanly well inside every limit, with some fields changed."""
     fields: dict[str, Any] = {
-        "status": "",
         "returncode": 0,
         "cpu_seconds": 0.1,
         "memory_kb": 1000,
@@ -164,27 +164,27 @@ def test_each_languages_build_memory_is_declared_beside_the_room(form: str) -> N
 JUDGED: list[tuple[dict[str, Any], int | None, str]] = [
     ({}, None, "finished"),
     (
-        {"status": "SG", "returncode": -9, "out_of_memory": True},
+        {"returncode": -9, "out_of_memory": True},
         None,
         "memory_limit",
     ),
-    ({"status": "RE", "returncode": 1, "no_inodes": True}, None, "memory_limit"),
+    ({"returncode": 1, "no_inodes": True}, None, "memory_limit"),
     ({"no_inodes": True}, None, "memory_limit"),
-    ({"status": "TO", "returncode": -9}, None, "time_limit"),
+    ({"over_time": "cpu", "returncode": -9}, None, "time_limit"),
     (
-        {"status": "SG", "returncode": -13, "over_output": True},
+        {"returncode": -13, "over_output": True},
         None,
         "output_limit",
     ),
     ({"over_output": True}, None, "output_limit"),
-    ({"status": "RE", "returncode": 3}, 3, "memory_limit"),
-    ({"status": "RE", "returncode": 3}, None, "crashed"),
-    ({"status": "SG", "returncode": -6}, -6, "memory_limit"),
-    ({"status": "SG", "returncode": -6}, None, "crashed"),
-    ({"status": "SG", "returncode": -11}, None, "crashed"),
-    ({"status": "RE", "returncode": 127}, None, "crashed"),
-    ({"status": "TO", "out_of_memory": True}, None, "memory_limit"),
-    ({"status": "TO", "over_output": True}, None, "time_limit"),
+    ({"returncode": 3}, 3, "memory_limit"),
+    ({"returncode": 3}, None, "crashed"),
+    ({"returncode": -6}, -6, "memory_limit"),
+    ({"returncode": -6}, None, "crashed"),
+    ({"returncode": -11}, None, "crashed"),
+    ({"returncode": 127}, None, "crashed"),
+    ({"over_time": "cpu", "out_of_memory": True}, None, "memory_limit"),
+    ({"over_time": "cpu", "over_output": True}, None, "time_limit"),
 ]
 """Runs and how `judge` ends each, one of every way it decides, and the order
 between them."""
@@ -913,8 +913,13 @@ def counts_lines(boxes: None, monkeypatch: pytest.MonkeyPatch) -> None:
     files too small to matter. A Python program's box is also charged for the
     interpreter's own files when the kernel has dropped them, 8 MB and more,
     which would read here as its data."""
-    command = ["/usr/bin/wc", "-l", f"{box.DATA}/input"]
-    monkeypatch.setattr(programs.Compiled, "command", lambda *_: command)
+    given = programs.Compiled.command
+    counts = ["/usr/bin/wc", "-l", f"{box.DATA}/input"]
+
+    def command(*arguments: Any) -> box.Command:
+        return replace(given(*arguments), run=counts)
+
+    monkeypatch.setattr(programs.Compiled, "command", command)
 
 
 def write_large_input(path: Path, megabytes: int) -> int:
@@ -1581,7 +1586,7 @@ def test_the_box_launchers_self_test_passes_in_a_box(boxes: None) -> None:
 @pytest.mark.parametrize(
     ("launcher", "told"),
     [
-        ("/bin/false", "Exited with error status 1"),
+        ("/bin/false", "it exited with code 1"),
         ("/usr/bin/env", "--self-test"),
     ],
 )

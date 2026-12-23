@@ -1,23 +1,27 @@
-"""isolate and the step: setting the step container up for boxes, making
-each box fresh, and the isolate command line a program runs by."""
+"""The boxes programs run in. exec asks for a `fresh_box`, starts a `Command`
+in it and reads the `Run` it gives; only this file knows isolate, which makes
+the boxes."""
 
 import contextlib
 import ctypes
+import errno
 import math
 import mmap
 import os
 import re
 import resource
+import signal
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import IO, Literal
 
 from exec.compile.recipes import Recipe
 from exec.inputs import Entry
-from exec.shared import RUN_PATH, PrimitiveError, form
+from exec.shared import PrimitiveError, form
 
 DATA_MODE = 0o444
 DATA = "/data"
@@ -111,6 +115,8 @@ BOX_FOLDERS = ("tmp", "shm")
 """The folders on the box's tmpfs that are the run's `/tmp` and `/dev/shm`,
 so they share its size and inode cap: isolate's own tmpfs for them takes
 no size or inode options, and held over a million files."""
+INTERRUPTED = "Interrupted"
+WALL_CLOCK_MESSAGE = "Time limit exceeded (wall clock)"
 
 MS_NOSUID = 2
 MS_NODEV = 4
@@ -119,27 +125,167 @@ MADV_POPULATE_READ = 22
 
 
 @dataclass(frozen=True)
-class Run:
-    """What one program did, as isolate's meta file and the box's tmpfs tell
-    it.
+class Limits:
+    """What a program is held to. `cpu` is CPU seconds over all its processes,
+    None for no limit; `file_kb` is the largest file it may write."""
 
-    `status` is isolate's: empty when the program exited 0, `RE` for another
-    exit code, `SG` for a signal, `TO` for a time limit. `returncode` is the
-    exit code, or minus the signal that killed it. `interrupted` says
-    isolate stopped the box because exec asked, and `wall_clock` that the
-    wall clock stopped it, which only the several-programs form tells.
-    """
-
-    status: str
-    returncode: int
-    cpu_seconds: float
+    cpu: float | None
+    wall: float
     memory_kb: int
-    over_output: bool = False
-    out_of_memory: bool = False
-    no_inodes: bool = False
-    interrupted: bool = False
-    wall_clock: bool = False
+    processes: int
+    file_kb: int | None = None
+
+
+@dataclass(frozen=True)
+class Shown:
+    """A folder of the container's the program sees at `at`, read-only.
+    `runs` says it may start programs from there."""
+
+    at: str
+    folder: Path
+    runs: bool = False
+
+
+@dataclass(frozen=True)
+class Command:
+    """`pipes` are descriptors the program inherits by number. `one_log` puts
+    its standard error in its standard output; otherwise it goes nowhere."""
+
+    run: list[str]
+    env: Mapping[str, str]
+    limits: Limits
+    start_in: str
+    shown: tuple[Shown, ...] = ()
+    pipes: tuple[int, ...] = ()
+    one_log: bool = False
+    gpus: bool = False
+
+
+@dataclass(frozen=True)
+class Run:
+    """What one program did. `returncode` is its exit code, or minus the
+    signal that killed it; `over_time` is the clock that stopped it, and
+    `interrupted` says exec did."""
+
+    returncode: int
+    cpu_seconds: float = 0.0
     wall_seconds: float = 0.0
+    memory_kb: int = 0
+    over_time: Literal["cpu", "wall"] | None = None
+    out_of_memory: bool = False
+    interrupted: bool = False
+    over_output: bool = False
+    no_inodes: bool = False
+
+
+class Program:
+    """A program running in a box, kept there by its isolate. `exited` reads
+    ready once isolate has ended, and `events`, the box's `cgroup.events`, wakes
+    a poll when the box may have emptied, which is sooner."""
+
+    def __init__(
+        self, keeper: subprocess.Popen[bytes], events: int, scratch: Path, what: str
+    ) -> None:
+        assert keeper.stdout is not None
+        self.stdout: IO[bytes] = keeper.stdout
+        self.exited = os.pidfd_open(keeper.pid)
+        self.events = events
+        self._keeper = keeper
+        self._scratch = scratch
+        self._what = what
+        self._asked = False
+        self._seen = False
+
+    def emptied(self) -> bool:
+        """Whether the box holds no process after it was seen holding one."""
+        holds = populated(self.events)
+        self._seen |= holds
+        return self._seen and not holds
+
+    def stop(self) -> None:
+        """isolate stops the box, and says so in its meta file."""
+        self._asked = True
+        self._keeper.send_signal(signal.SIGTERM)
+
+    def kill(self) -> None:
+        """Kill an isolate an error left running; the box's clean-up kills
+        what it kept."""
+        if self._keeper.poll() is None:
+            self._keeper.kill()
+            self._keeper.wait()
+
+    def wait(self) -> Run:
+        """What the program did, from its isolate's exit code and meta file. An
+        isolate stopped before it could take a stop as one, which kills it
+        before its box is made, or as it waits for its box, which it calls an
+        error, is a program stopped before it ran.
+        """
+        code = self._keeper.wait()
+        os.close(self.exited)
+        found = read_meta(self._scratch / "meta")
+        message = found.get("message", "")
+        waited = message.endswith(os.strerror(errno.EINTR))
+        if self._asked and (waited or (code == -signal.SIGTERM and not found)):
+            return Run(-signal.SIGKILL, interrupted=True)
+        check_isolate(code, found, self._scratch / "errors", self._what)
+        interrupted = self._asked and message == INTERRUPTED
+        over_time: Literal["cpu", "wall"] | None = None
+        if found.get("status") == "TO":
+            over_time = "wall" if message == WALL_CLOCK_MESSAGE else "cpu"
+        return Run(
+            returncode=-signal.SIGKILL if interrupted else exit_code(found),
+            cpu_seconds=float(found.get("time", "0")),
+            wall_seconds=float(found.get("time-wall", "0")),
+            memory_kb=int(found.get("cg-mem", "0")),
+            over_time=over_time,
+            out_of_memory=found.get("cg-oom-killed") == "1",
+            interrupted=interrupted,
+        )
+
+
+class Box:
+    """A fresh place for one program. `folder` is its `/box`, which exec fills
+    before the start and reads after it, and `user` the user it runs as."""
+
+    def __init__(self, number: int, user: int, folder: Path, scratch: Path) -> None:
+        self.number = number
+        self.user = user
+        self.folder = folder
+        self._scratch = scratch
+        self._events = os.open(
+            BOX_CGROUPS / f"box-{number}" / "cgroup.events", os.O_RDONLY
+        )
+        self._program: Program | None = None
+
+    def start(self, command: Command, what: str) -> Program:
+        """Start `command`; `what` names it in an error of isolate's."""
+        meta, errors = self._scratch / "meta", self._scratch / "errors"
+        # Read once, so it wakes a poll only on a change.
+        populated(self._events)
+        try:
+            with errors.open("wb") as stderr:
+                keeper = subprocess.Popen(
+                    isolate_command(self.number, meta, command),
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=stderr,
+                    pass_fds=command.pipes,
+                )
+        except OSError as error:
+            raise PrimitiveError(
+                f"isolate could not be started: {error.strerror}"
+            ) from error
+        self._program = Program(keeper, self._events, self._scratch, what)
+        return self._program
+
+    def full(self) -> bool:
+        """Whether the program left its box no file or folder to give."""
+        return os.statvfs(self.folder).f_ffree == 0
+
+    def close(self) -> None:
+        if self._program is not None:
+            self._program.kill()
+        os.close(self._events)
 
 
 def room_kb() -> int:
@@ -256,80 +402,48 @@ def give_back(group: Path) -> None:
         os.close(reclaim)
 
 
-def data_binding(folder: Path) -> str:
-    return f"--dir={DATA.lstrip('/')}={folder}:noexec"
-
-
-@dataclass(frozen=True)
-class Limits:
-    """What isolate holds a box to. `time` is CPU seconds over all its
-    processes, None for no CPU limit."""
-
-    time: float | None
-    wall: float
-    memory_kb: int
-    processes: int
-
-
-def isolate_command(
-    number: int,
-    meta: Path,
-    entry: Entry,
-    more: list[str],
-    run: list[str],
-    own: Recipe,
-) -> list[str]:
-    """The isolate command line that runs `run` under the entry's limits;
-    its box's memory adds the recipe's headroom, for the runtime's own. A
-    program that uses a GPU preloads `GPU_SHIM` first, so CUDA starts under
-    the box's read-only `/proc`."""
-    env = {"PATH": RUN_PATH, "HOME": "/box/run", "TMPDIR": "/box/run"}
-    env["LANG"] = "C.UTF-8"
-    env |= own.run_env
-    memory_kb = entry.memory_limit_kb + own.headroom_kb
-    limits = Limits(entry.cpu_limit, entry.wall_limit, memory_kb, own.processes)
-    options = [*more, *own.box, "--chdir=/box/run", "--stderr=/dev/null"]
-    dev = GPU_BOX_DEV if entry.gpus else BOX_DEV
-    if entry.gpus:
+def isolate_command(number: int, meta: Path, command: Command) -> list[str]:
+    """The isolate command line that runs `command` in box `number`. The
+    program starts through `LAUNCHER`, which runs it once its filter is on. One
+    that uses a GPU preloads `GPU_SHIM` first, so CUDA starts under the box's
+    read-only `/proc`."""
+    box = BOX_ROOT / str(number) / "box"
+    limits = command.limits
+    env = dict(command.env)
+    if command.gpus:
         preloaded = env.get("LD_PRELOAD")
         env["LD_PRELOAD"] = f"{GPU_SHIM} {preloaded}" if preloaded else str(GPU_SHIM)
-    return box_command(number, meta, limits, env, options, run, dev)
-
-
-def box_command(
-    number: int,
-    meta: Path,
-    limits: Limits,
-    env: dict[str, str],
-    options: list[str],
-    run: list[str],
-    dev: Path = BOX_DEV,
-) -> list[str]:
-    """The isolate command line that runs `run` in box `number`, with `dev`
-    as its `/dev`. The program starts through `LAUNCHER`, which runs it once
-    its filter is on.
-    """
-    box = BOX_ROOT / str(number) / "box"
+    dev = GPU_BOX_DEV if command.gpus else BOX_DEV
     return [
         ISOLATE,
         "--cg",
         f"--box-id={number}",
         "--silent",
         f"--meta={meta}",
-        *([f"--time={limits.time}"] if limits.time is not None else []),
+        *([f"--time={limits.cpu}"] if limits.cpu is not None else []),
         f"--wall-time={limits.wall}",
         f"--cg-mem={limits.memory_kb}",
         f"--stack={limits.memory_kb}",
         f"--processes={limits.processes}",
+        *([f"--fsize={limits.file_kb}"] if limits.file_kb is not None else []),
         f"--dir=tmp={box / 'tmp'}:rw",
         f"--dir=dev={dev}:dev",
         f"--dir=dev/shm={box / 'shm'}:rw",
-        *options,
+        *(
+            f"--dir={each.at.lstrip('/')}={each.folder}"
+            + ("" if each.runs else ":noexec")
+            for each in command.shown
+        ),
+        f"--chdir={command.start_in}",
+        # Without it isolate removes the links and pipes a program left.
+        *([] if command.one_log else ["--special-files"]),
+        "--stderr-to-stdout" if command.one_log else "--stderr=/dev/null",
+        *(["--inherit-fds"] if command.pipes else []),
         *(f"--env={name}={value}" for name, value in env.items()),
         "--run",
         "--",
         LAUNCHER,
-        *run,
+        *command.run,
     ]
 
 
@@ -363,12 +477,19 @@ def read_meta(path: Path) -> dict[str, str]:
     return dict(line.partition(":")[::2] for line in lines if ":" in line)
 
 
-def exit_code(found: dict[str, str], otherwise: int) -> int:
+def exit_code(found: dict[str, str]) -> int:
     if "exitcode" in found:
         return int(found["exitcode"])
     if "exitsig" in found:
         return -int(found["exitsig"])
-    return otherwise
+    return -signal.SIGKILL if found.get("status") else 0
+
+
+def populated(events: int) -> bool:
+    """Whether a box's cgroup holds a process. Reading `cgroup.events` again
+    also readies it to wake the next poll."""
+    os.lseek(events, 0, os.SEEK_SET)
+    return b"populated 1" in os.read(events, 4096).splitlines()
 
 
 def quietly(cleanup: Callable[[], None]) -> None:
@@ -454,37 +575,23 @@ def check_launcher() -> None:
     standard error nowhere, so a launcher that could not set its filter up
     would end every run as the program's `crashed`; here it is an error of
     the step, with what the launcher said."""
-    with tempfile.TemporaryDirectory(prefix="launcher-") as scratch:
-        meta = Path(scratch) / "meta"
-        with fresh_box(0, LAUNCHER_CHECK_KB):
-            done = subprocess.run(
-                [
-                    ISOLATE,
-                    "--cg",
-                    "--box-id=0",
-                    "--silent",
-                    f"--meta={meta}",
-                    "--time=5",
-                    "--wall-time=10",
-                    f"--cg-mem={LAUNCHER_CHECK_KB}",
-                    f"--dir=dev={BOX_DEV}:dev",
-                    "--run",
-                    "--",
-                    LAUNCHER,
-                    "--self-test",
-                ],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                check=False,
-            )
-        found = read_meta(meta)
-    if done.returncode == 0:
-        return
-    said = done.stderr or found.get("message", "")
-    raise PrimitiveError(
-        "the box launcher's self-test failed, so no program can run under its "
-        f"filter: {isolate_said(exit_code(found, done.returncode), said)}"
+    command = Command(
+        run=["--self-test"],
+        env={},
+        limits=Limits(cpu=5, wall=10, memory_kb=LAUNCHER_CHECK_KB, processes=1),
+        start_in="/box",
+        one_log=True,
     )
+    with fresh_box(0, LAUNCHER_CHECK_KB) as box:
+        program = box.start(command, "the box launcher's self-test")
+        with program.stdout as log:
+            said = log.read()
+        done = program.wait()
+    if done.returncode != 0:
+        raise PrimitiveError(
+            "the box launcher's self-test failed, so no program can run under its "
+            f"filter: {isolate_said(done.returncode, said)}"
+        )
 
 
 def check_shape() -> None:
@@ -605,9 +712,9 @@ def wipe_gpus() -> None:
 
 
 @contextlib.contextmanager
-def fresh_box(number: int, size_kb: int) -> Iterator[Path]:
-    """Make box `number` afresh and give its folder, a tmpfs of its own; on
-    every way out, unmount the tmpfs and clean the box up.
+def fresh_box(number: int, size_kb: int) -> Iterator[Box]:
+    """Make box `number` afresh, its folder a tmpfs of its own; on every way
+    out, unmount the tmpfs and clean the box up.
 
     A tmpfs an earlier item left mounted is unmounted first: isolate
     refuses to clean a box with a mount in it, and `--init` cleans first. A
@@ -630,7 +737,16 @@ def fresh_box(number: int, size_kb: int) -> Iterator[Path]:
         quietly(lambda: isolate_box(number, "--cleanup"))
         raise
     try:
-        yield folder
+        for name in BOX_FOLDERS:
+            (folder / name).mkdir()
+            (folder / name).chmod(0o1777)
+        with (
+            tempfile.TemporaryDirectory(prefix="box-") as scratch,
+            contextlib.closing(
+                Box(number, box_users()[number], folder, Path(scratch))
+            ) as box,
+        ):
+            yield box
     except BaseException:
         quietly(lambda: close_box(number, folder))
         raise

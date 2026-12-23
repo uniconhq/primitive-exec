@@ -16,7 +16,6 @@ import pytest
 
 from exec import box, gpu, inputs, programs, shared
 from exec.compile.environment import LockedSet
-from exec.compile.recipes import recipe
 
 MB = 2**20
 DRIVER = gpu.Driver
@@ -170,22 +169,26 @@ def test_gpus_that_are_not_a_whole_number_are_refused(given: object) -> None:
         inputs.read_item("main-1", 1, program(gpus=given))
 
 
+def command_line(gpus: int, scratch: Path) -> list[str]:
+    """isolate's, for a Python program that asks for `gpus`."""
+    python = scratch / "bin" / "python3"
+    python.parent.mkdir(exist_ok=True)
+    python.touch()
+    entry = inputs.read_item("main-1", 1, program(gpus=gpus)).programs[0]
+    toolchain = SimpleNamespace(lock=None, folder=lambda: scratch)
+    own = programs.Compiled("python", Path("main.py"), toolchain, "main.py")  # type: ignore[arg-type]
+    return box.isolate_command(1, scratch / "meta", own.command(entry))
+
+
 def test_only_a_program_that_asks_for_a_gpu_gets_the_gpus_dev(tmp_path: Path) -> None:
     for gpus, dev in ((0, box.BOX_DEV), (1, box.GPU_BOX_DEV)):
-        entry = inputs.read_item("main-1", 1, program(gpus=gpus)).programs[0]
-        command = box.isolate_command(
-            1, tmp_path / "meta", entry, [], ["run"], recipe("python")
-        )
-        assert f"--dir=dev={dev}:dev" in command
+        assert f"--dir=dev={dev}:dev" in command_line(gpus, tmp_path)
 
 
 def test_only_a_program_that_asks_for_a_gpu_gets_the_shim(tmp_path: Path) -> None:
     preload = f"--env=LD_PRELOAD={box.GPU_SHIM}"
     for gpus, shimmed in ((0, False), (1, True)):
-        entry = inputs.read_item("main-1", 1, program(gpus=gpus)).programs[0]
-        command = box.isolate_command(
-            1, tmp_path / "meta", entry, [], ["run"], recipe("python")
-        )
+        command = command_line(gpus, tmp_path)
         assert (preload in command) is shimmed
         # /proc stays as isolate mounts it, read-only.
         assert not any(part.startswith("--dir=proc") for part in command)
@@ -280,7 +283,7 @@ def test_one_program_that_uses_a_gpu_is_wiped_for_first(
     }
 
     def run() -> None:
-        programs.run_item(tmp_path, item, compiled, tmp_path, tmp_path / "data")  # type: ignore[arg-type]
+        programs.run_item(tmp_path, item, compiled, tmp_path / "data")  # type: ignore[arg-type]
 
     assert before_the_first_box(monkeypatch, run) == seen
 
@@ -300,6 +303,6 @@ def test_programs_side_by_side_are_wiped_for_once_before_their_boxes(
     compiled = {each.source: own for each in item.programs}
 
     def run() -> None:
-        programs.run_programs(tmp_path, item, compiled, tmp_path, tmp_path, range(1))  # type: ignore[arg-type]
+        programs.run_programs(tmp_path, item, compiled, tmp_path, tmp_path)  # type: ignore[arg-type]
 
     assert before_the_first_box(monkeypatch, run) == seen

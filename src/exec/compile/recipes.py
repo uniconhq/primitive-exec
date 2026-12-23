@@ -94,7 +94,8 @@ class Recipe:
     folder's one source; `named` gives a one-file folder the name it is
     compiled under, else a plain name of its first extension; `links` are
     placed beside the program, in exec's copy for the compile and in each
-    run's box; `out_of_memory` is the exit code its runtime ends with when
+    run's box; `sees` are the image's folders a box shows it beside `/usr`;
+    `out_of_memory` is the exit code its runtime ends with when
     the program ran out of its memory.
 
     `tool` is its toolchain's conda-forge package, or `uses` the language
@@ -133,7 +134,7 @@ class Recipe:
     run_env: Mapping[str, str] = field(default_factory=dict)
     headroom_kb: int = 0
     processes: int = PROCESSES
-    box: tuple[str, ...] = ()
+    sees: tuple[str, ...] = ()
     out_of_memory: int | None = None
     uses_folder: Callable[[Lock], bool] = lambda _: True
     """Whether a run needs the toolchain at `/env`: not a program linked
@@ -450,7 +451,7 @@ RECIPES: dict[str, Recipe] = {
         memory_mb=512,
         run_env=THREADS,
         headroom_kb=72 * 1024,
-        box=("--dir=etc/alternatives=/etc/alternatives",),
+        sees=("/etc/alternatives",),
     ),
     "ruby": Recipe(
         "Ruby",

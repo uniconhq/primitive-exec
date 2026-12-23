@@ -38,10 +38,10 @@ class ValuesError(Exception):
 
 
 def judge(run: Run, out_of_memory: int | None) -> str:
-    """How a run ended, from what isolate and the box's tmpfs say.
+    """How a run ended.
 
     A run the kernel killed for the box's memory is `memory_limit`, though
-    isolate reads that as a signal too, and so is one that left its tmpfs no
+    a signal ended it too, and so is one that left its tmpfs no
     file or folder to give, as every one of them takes memory. Output over
     its limit is checked before the signal, since a run that printed on
     died of `SIGPIPE` when exec stopped reading. A runtime that ends with
@@ -50,13 +50,13 @@ def judge(run: Run, out_of_memory: int | None) -> str:
     """
     if run.out_of_memory or run.no_inodes:
         return "memory_limit"
-    if run.status == "TO":
+    if run.over_time is not None:
         return "time_limit"
     if run.over_output:
         return "output_limit"
     if out_of_memory is not None and run.returncode == out_of_memory:
         return "memory_limit"
-    if run.status in ("RE", "SG") or run.returncode != 0:
+    if run.returncode != 0:
         return "crashed"
     return "finished"
 

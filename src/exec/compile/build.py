@@ -7,21 +7,18 @@ user owns everything in the box while the compiler runs.
 import errno
 import os
 import signal
-import subprocess
 import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
 from exec.box import (
-    BOX_FOLDERS,
+    Box,
+    Command,
     Limits,
-    box_command,
-    check_isolate,
-    exit_code,
+    Shown,
     fresh_box,
     held_memory_kb,
-    read_meta,
     room_kb,
 )
 from exec.compile import cache
@@ -150,13 +147,13 @@ def compile_sources(
     for name, pointed in own.links.items():
         (copy / name).symlink_to(pointed)
     with fresh_box(COMPILE_BOX, COMPILE_BOX_KB) as box:
-        for name in (*BOX_FOLDERS, "out", *(f"out/{each}" for each in own.made)):
-            (box / name).mkdir()
-            (box / name).chmod(0o1777)
+        for name in ("out", *(f"out/{each}" for each in own.made)):
+            (box.folder / name).mkdir()
+            (box.folder / name).chmod(0o1777)
         this = Compile(
             sources,
             copy,
-            box / "out",
+            box.folder / "out",
             environment,
             toolchain.lock,
             memory_kb // 1024,
@@ -167,7 +164,7 @@ def compile_sources(
             compiler = installed(command[0], environment)
             print(f"exec: compiler {compiler}; network off", file=sys.stderr)
             result = run_tool(
-                [compiler, *command[1:]], copy, work, environment, own, memory_kb
+                box, [compiler, *command[1:]], copy, environment, own, memory_kb
             )
         if result.ok:
             result = take_program(result, own, this, program)
@@ -208,9 +205,9 @@ def take_program(tool: Tool, own: Recipe, this: Compile, program: Path) -> Tool:
 
 
 def run_tool(
-    command: list[str],
+    box: Box,
+    run: list[str],
     copy: Path,
-    work: Path,
     environment: Path,
     own: Recipe,
     memory_kb: int,
@@ -220,38 +217,35 @@ def run_tool(
     full pipe. No text forge keeps may hold a NUL, which a compiler quoting
     the source may print.
     """
-    meta, errors = work / "meta", work / "errors"
-    limits = Limits(COMPILE_SECONDS, COMPILE_SECONDS, memory_kb, own.processes)
     env = {"PATH": RUN_PATH, "HOME": "/tmp", "TMPDIR": "/tmp", "LANG": "C.UTF-8"}
-    env |= own.compile_env
-    options = [
-        f"--dir=env={environment}",
-        *own.box,
-        f"--dir={SOURCE.lstrip('/')}={copy}:noexec",
-        f"--chdir={SOURCE}",
-        f"--fsize={BINARY_LIMIT // 1024}",
-        "--stderr-to-stdout",
-    ]
-    isolate = box_command(COMPILE_BOX, meta, limits, env, options, command)
+    command = Command(
+        run=run,
+        env={**env, **own.compile_env},
+        limits=Limits(
+            cpu=COMPILE_SECONDS,
+            wall=COMPILE_SECONDS,
+            memory_kb=memory_kb,
+            processes=own.processes,
+            file_kb=BINARY_LIMIT // 1024,
+        ),
+        start_in=SOURCE,
+        shown=(
+            Shown("/env", environment, runs=True),
+            *(Shown(each, Path(each), runs=True) for each in own.sees),
+            Shown(SOURCE, copy),
+        ),
+        one_log=True,
+    )
     try:
-        with errors.open("wb") as stderr:
-            keeper = subprocess.Popen(
-                isolate, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=stderr
-            )
-    except OSError as error:
-        if error.errno == errno.E2BIG:
+        compiler = box.start(command, "the compiler")
+    except PrimitiveError as error:
+        cause = error.__cause__
+        if isinstance(cause, OSError) and cause.errno == errno.E2BIG:
             return Tool(1, "the source folder's paths are too long to compile\n")
-        raise PrimitiveError(
-            f"isolate could not be started: {error.strerror}"
-        ) from None
-    with keeper:
-        assert keeper.stdout is not None
-        kept, dropped = drain(keeper.stdout.fileno())
-        keeper.stdout.close()
-        code = keeper.wait()
-    found = read_meta(meta)
-    status = found.get("status", "")
-    check_isolate(code, found, errors, "the compiler")
+        raise
+    with compiler.stdout as printed:
+        kept, dropped = drain(printed.fileno())
+    done = compiler.wait()
     log = kept.decode("utf-8", errors="replace").replace(
         "\0", "\N{REPLACEMENT CHARACTER}"
     )
@@ -259,23 +253,24 @@ def run_tool(
         log += (
             f"\n[compile log cut at {LOG_LIMIT} bytes; {dropped} more bytes left out]\n"
         )
-    returncode = exit_code(found, 0 if status == "" else -signal.SIGKILL)
-    if status == "TO":
+    if done.over_time is not None:
         log += (
             f"\ncompiling took longer than {COMPILE_SECONDS} seconds and was stopped\n"
         )
         return Tool(None, log)
-    if found.get("cg-oom-killed") == "1":
+    if done.out_of_memory:
         log += (
             f"\ncompiling took more than {memory_kb // 1024} MB of memory"
             " and was stopped\n"
         )
         return Tool(None, log)
-    if returncode == -signal.SIGXFSZ:
+    if done.returncode == -signal.SIGXFSZ:
         return Tool(None, log + TOO_LARGE)
-    if returncode < 0:
-        return Tool(None, log + f"\nthe compiler was killed by signal {-returncode}\n")
-    return Tool(returncode, log)
+    if done.returncode < 0:
+        return Tool(
+            None, log + f"\nthe compiler was killed by signal {-done.returncode}\n"
+        )
+    return Tool(done.returncode, log)
 
 
 def drain(source: int) -> tuple[bytes, int]:
