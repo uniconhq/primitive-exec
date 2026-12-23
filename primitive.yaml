@@ -3,7 +3,6 @@ description: Compiles one program, or several linked by pipes, once, runs them u
 schema_version: 6
 command: [/usr/local/bin/exec]
 cache: true
-source_builds: {time_ms: 60000, memory_mb: 256, c_memory_mb: 1216}
 forms:
   one:
     description: Compiles a program once, runs it under limits and records its outbox, time and memory.
@@ -12,7 +11,7 @@ forms:
     limits_from:
       time_ms:
         - {input: cpu_time_limit, scale: 2000, add: 3000}
-        - {input: wall_time_limit, scale: 1000, add: 3000}
+        - {input: wall_time_limit, scale: 1000, add: 2000}
       memory_mb:
         - {input: memory_limit, add: 256}
         - input: language
@@ -114,7 +113,7 @@ forms:
     limits_from:
       time_ms:
         - {max: programs.cpu_time_limit, scale: 4000, add: 6000}
-        - {max: programs.wall_time_limit, scale: 2000, add: 6000}
+        - {max: programs.wall_time_limit, scale: 2000, add: 4000}
       memory_mb:
         - {sum: programs.memory_limit, add: 1024}
         - max: programs.language
@@ -238,7 +237,7 @@ forms:
         once: [compile_error]
         outcomes: {finished: green, compile_error: purple}
   build:
-    description: Compiles a program and runs nothing, or with no program makes its language's packages ready, so saving a task can check that its programs compile and its packages build.
+    description: Compiles a program and runs nothing, so saving a task can check that its programs compile.
     limits: {time_ms: 1000, memory_mb: 64, pids: 160, output_mb: 64, gpus: 0, gpu_memory_mb: 0, once_time_ms: 40000}
     limits_from:
       memory_mb:
@@ -254,8 +253,7 @@ forms:
         type: folder
         many: true
         runs: true
-        optional: true
-        description: The program's code, one file or folder or several, put in one folder, where two may not hold the same name; with none, only its language's packages are made ready.
+        description: The program's code, one file or folder or several, put in one folder, where two may not hold the same name.
       language:
         type: enum
         options: [c, cpp, java, kotlin, python, ipynb, javascript, typescript, csharp, rust, r, ruby]

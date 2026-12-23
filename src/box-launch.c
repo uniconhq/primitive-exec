@@ -6,12 +6,21 @@
  *     box-launch <program> [arguments...]
  *     box-launch --self-test
  *
- * It adds a seccomp filter of ours to isolate's, refusing with ENOSYS the
- * calls that reach kernel objects no box has its own of: the keyring calls,
- * since the keyrings are per user, not per box, and a key one box adds is
- * listed in /proc/keys for the next box of its user; and inotify and
- * fanotify, since a watch on a file boxes share sees another grading open
- * it. isolate's configuration can only turn its rules off, never add one.
+ * It adds a seccomp filter of ours to isolate's, refusing the calls that
+ * reach kernel objects no box has its own of. isolate's configuration can
+ * only turn its rules off, never add one.
+ *
+ * - The keyring calls: the keyrings are per user, not per box, and a key one
+ *   box adds is listed in /proc/keys for the next box of its user.
+ * - inotify and fanotify: a watch on a file boxes share sees another grading
+ *   open it.
+ * - The calls that drop a file's pages from memory, move them there, or say
+ *   whether they are there: every box shares those pages, so none may change
+ *   them or read their state. What a box brings into memory by reading, exec
+ *   drops with it (`give_back` in box.py). mincore and madvise are left on:
+ *   the kernel itself holds them to files the caller could write.
+ * - fcntl's F_SETPIPE_SZ: the pipe of a link is shared, and a program that
+ *   shrank it could make the other wait in a write that would have fitted.
  *
  * On x86_64 the filter covers the 32-bit x86 calls too, as isolate's does;
  * a call of any other architecture kills the process.
@@ -25,7 +34,9 @@
  * `box-launch --self-test` once when a step starts, which fails the step
  * before any program runs.
  */
+#define _GNU_SOURCE
 #include <errno.h>
+#include <fcntl.h>
 #include <seccomp.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -56,7 +67,17 @@ main(int argc, char **argv)
     SCMP_SYS(inotify_init),
     SCMP_SYS(inotify_init1),
     SCMP_SYS(fanotify_init),
+    SCMP_SYS(fadvise64),
+    SCMP_SYS(fadvise64_64),
+    SCMP_SYS(cachestat),
+    SCMP_SYS(preadv2),
+    SCMP_SYS(io_setup),
+    SCMP_SYS(openat2),
+    SCMP_SYS(mbind),
+    SCMP_SYS(move_pages),
+    SCMP_SYS(migrate_pages),
   };
+  static const int fcntls[] = { SCMP_SYS(fcntl), SCMP_SYS(fcntl64) };
   int err;
   int self_test = argc == 2 && strcmp(argv[1], "--self-test") == 0;
 
@@ -89,6 +110,14 @@ main(int argc, char **argv)
       err = seccomp_rule_add(ctx, SCMP_ACT_ERRNO(ENOSYS), refused[i], 0);
       if (err < 0)
         die("seccomp_rule_add", -err);
+    }
+  /* The kernel reads only the low 32 bits of fcntl's command. */
+  for (unsigned int i = 0; i < sizeof(fcntls) / sizeof(fcntls[0]); i++)
+    {
+      err = seccomp_rule_add(ctx, SCMP_ACT_ERRNO(EPERM), fcntls[i], 1,
+                             SCMP_A1(SCMP_CMP_MASKED_EQ, 0xffffffff, F_SETPIPE_SZ));
+      if (err < 0)
+        die("seccomp_rule_add(fcntl)", -err);
     }
   err = seccomp_load(ctx);
   if (err < 0)

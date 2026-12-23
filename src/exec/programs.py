@@ -19,6 +19,7 @@ from exec.box import (
     BOX_FOLDERS,
     BOX_USERS_VARIABLE,
     OUTBOX,
+    USR,
     Run,
     box_size_kb,
     box_users,
@@ -35,18 +36,18 @@ from exec.box import (
     step_memory_kb,
     wipe_gpus,
 )
-from exec.compile.build import Built, build, check_room, make_ready
+from exec.compile.build import Built, build, check_room
 from exec.compile.environment import Toolchain, read_lock
 from exec.compile.recipes import (
     Launch,
-    build_room_kb,
+    build_memory_kb,
     recipe,
     start_of,
     unpack,
     unpacked_kb,
 )
 from exec.inputs import WALL_CLOCK, Entry, Item, Source
-from exec.report import STDOUT, copy_outbox, judge, values, write_json
+from exec.report import STDOUT, gather, judge, values, write_json
 from exec.shared import OUTBOX_FILES, OUTPUT_LIMIT, PrimitiveError
 
 BOX = 0
@@ -104,10 +105,7 @@ def run_batch(root: Path, items: list[Item]) -> list[dict[str, object]]:
     locks = {
         source: read_lock(source.environment, source.language) for source in sources
     }
-    check_room(
-        memory_kb,
-        max(build_room_kb(source.language, locks[source]) for source in sources),
-    )
+    check_room(memory_kb, max(build_memory_kb(source.language) for source in sources))
     set_up_step(users, memory_kb)
     scratch = Path(tempfile.mkdtemp(prefix="exec-"))
     work = Path(tempfile.mkdtemp(prefix="compile-", dir=root))
@@ -140,9 +138,9 @@ def run_batch(root: Path, items: list[Item]) -> list[dict[str, object]]:
         # A program that runs on its toolchain at /env needs it assembled,
         # which a compile the cache held did not do; one linked whole needs
         # none.
-        for each in compiled.values():
-            if each.uses_folder:
-                each.toolchain.folder()
+        folders = {
+            each.toolchain.folder() for each in compiled.values() if each.uses_folder
+        }
         for item in items:
             needed = sum(
                 box_size_kb(
@@ -153,6 +151,7 @@ def run_batch(root: Path, items: list[Item]) -> list[dict[str, object]]:
                 for entry in item.programs
             )
             check_memory(needed, memory_kb, item.run)
+        read_ahead([USR, *folders])
         results: list[dict[str, object]] = []
         for item in items:
             data = stage / str(item.number)
@@ -174,9 +173,7 @@ def build_each(
     built: dict[Source, Built] = {}
     for item in items:
         for source in item.sources:
-            if source not in built and not source.program:
-                built[source] = make_ready(toolchains[source])
-            elif source not in built:
+            if source not in built:
                 built[source] = build(
                     source.program,
                     source.language,
@@ -196,8 +193,7 @@ def logs(item: Item, built: dict[Source, Built]) -> dict[str, object]:
 def not_compiled(item: Item, built: dict[Source, Built]) -> dict[str, object]:
     """The outputs of an item when the batch ran nothing. Every item gives
     the same outcome, even a build item whose own source compiled, as the
-    declaration's `once` says, so a forge reading items one by one reads
-    the right one."""
+    declaration's `once` says, so forge reads the right one from any of them."""
     failed = any(each.outcome != "finished" for each in built.values())
     return logs(item, built) | {"outcome": "compile_error" if failed else "finished"}
 
@@ -234,10 +230,7 @@ def run_item(
             (box / name).mkdir()
             (box / name).chmod(0o1777)
         run = execute(entry, own, output / STDOUT, scratch, data)
-        printed = (output / STDOUT).stat().st_size
-        fits = not run.over_output and copy_outbox(
-            box / OUTBOX, output, OUTPUT_LIMIT - printed, OUTBOX_FILES
-        )
+        fits = gather(box / OUTBOX, output, run.over_output, OUTBOX_FILES)
         run = replace(run, no_inodes=os.statvfs(box).f_ffree == 0, over_output=not fits)
         ended = judge(run, recipe(own.language).out_of_memory)
         outputs: dict[str, object] = {
@@ -355,17 +348,17 @@ FACTS = (
 )
 OVER_LIMIT = frozenset({"time_limit", "memory_limit", "output_limit"})
 PIPES = "/pipes"
-PIPE_MODE = 0o240
+PIPE_MODE = 0o042
 INTERRUPTED = "Interrupted"
 WALL_CLOCK_MESSAGE = "Time limit exceeded (wall clock)"
 
 
 @dataclass
 class Running:
-    """One program while the item runs. `seen` says the box's cgroup has
-    been seen holding a process, `ended_at` is in milliseconds from just
-    before the first program started, and `run` is set once its isolate
-    has exited.
+    """One program while the item runs. `files` is the most files and folders
+    its outbox may hold, `seen` says the box's cgroup has been seen holding
+    a process, `ended_at` is in milliseconds from just before the first
+    program started, and `run` is set once its isolate has exited.
     """
 
     entry: Entry
@@ -375,6 +368,7 @@ class Running:
     output: Path
     meta: Path
     errors: Path
+    files: int
     ends: list[int] = field(default_factory=list)
     keeper: subprocess.Popen[bytes] | None = None
     keeper_fd: int | None = None
@@ -424,6 +418,7 @@ def run_programs(
                 output=out / entry.name,
                 meta=scratch / f"meta-{number}",
                 errors=scratch / f"errors-{number}",
+                files=OUTBOX_FILES // len(item.programs),
             )
             fill_box(item, entry, own, box)
             programs.append(own)
@@ -475,8 +470,9 @@ def make_links(
     number exec holds it by, reached through `to_b` and `from_a` links to
     `/proc/self/fd`. A pipe opened again by its path never waits for the
     other end, there or gone, and reads what is left in it. The pipe is
-    owned by the writing program's box user and in the reading program's
-    group (`PIPE_MODE`), so neither box can open it the other way.
+    root's and in the reading program's group, which may only read it, and
+    only the writing program is left of everyone else, who may only write
+    (`PIPE_MODE`): neither can open it the other way or change its mode.
 
     exec keeps every end as the program's stand-in, until it has seen the
     program end. The program at the other end then sees no end of input
@@ -492,7 +488,7 @@ def make_links(
         reading, writing = os.pipe()
         stack.callback(close_quietly, reading)
         stack.callback(close_quietly, writing)
-        os.fchown(writing, users[writer.number], users[reader.number])
+        os.fchown(writing, 0, users[reader.number])
         os.fchmod(writing, PIPE_MODE)
         (pipes / link.writer / f"to_{link.reader}").symlink_to(
             f"/proc/self/fd/{writing}"
@@ -680,9 +676,7 @@ def reap(each: Running) -> None:
     assert each.reader is not None
     each.reader.join()
     run = finish(each, code)
-    fits = not run.over_output and copy_outbox(
-        each.box / OUTBOX, each.output, OUTPUT_LIMIT - each.printed[0], OUTBOX_FILES
-    )
+    fits = gather(each.box / OUTBOX, each.output, run.over_output, each.files)
     each.run = replace(
         run, no_inodes=os.statvfs(each.box).f_ffree == 0, over_output=not fits
     )

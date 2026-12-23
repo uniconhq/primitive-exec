@@ -15,7 +15,7 @@ FIXTURE = Path(__file__).parent / "fixtures/environment.lock"
 a package of a source of its own."""
 FIXTURES = sorted(FIXTURE.parent.glob("*.lock"))
 """Every fixture lock: `FIXTURE`, and one for each language exec 4 added."""
-SOURCES = ("conda", "pypi", "sdists", "build", "maven", "npm")
+SOURCES = ("conda", "pypi", "maven", "npm")
 
 
 def pieces(entry: dict[str, Any]) -> list[dict[str, Any]]:
@@ -28,7 +28,7 @@ def document(platform: str, fixtures: list[Path] = FIXTURES) -> dict[str, Any]:
     languages: dict[str, Any] = {}
     for fixture in fixtures:
         languages |= json.loads(fixture.read_bytes())["sets"]["task"][platform]
-    return {"version": 4, "prefix": "/env", "sets": {"task": {platform: languages}}}
+    return {"version": 5, "prefix": "/env", "sets": {"task": {platform: languages}}}
 
 
 def languages_of(lock: dict[str, Any]) -> dict[str, Any]:

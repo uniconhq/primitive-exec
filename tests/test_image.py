@@ -169,7 +169,7 @@ def test_python_runs_reach_every_outcome(
 def test_a_run_given_alone_is_answered_alone(
     tmp_path: Path, run_image: RunImage, check: Check
 ) -> None:
-    """A step the forge does once, such as a value's program, gives its
+    """A step forge does once, such as a value's program, gives its
     inputs alone, not in a batch: the image runs them as one item and
     answers with its outputs alone, by the contract."""
     work = tmp_path / "work"
@@ -288,7 +288,7 @@ def test_output_over_the_limit_is_cut(tmp_path: Path, run_image: RunImage) -> No
     outputs = run_batch(run_image, work, binary, items, cpu_time_limit=10)
     assert outcomes(outputs) == {"main-flood": "output_limit"}
     stdout = work / "out" / "1" / "output" / "stdout"
-    assert stdout.stat().st_size == 32 * 1024 * 1024
+    assert stdout.stat().st_size == 1024 * 1024
 
 
 def test_runs_are_kept_apart(tmp_path: Path, run_image: RunImage) -> None:
@@ -796,10 +796,39 @@ def test_a_java_program_compiles_and_runs(tmp_path: Path, run_image: RunImage) -
     assert printed(work, outputs["main-ok"]) == "42\n"
 
 
+JAVA_HOLDING = """
+import java.util.*;
+
+public class Main {
+    public static void main(String[] args) {
+        List<int[]> held = new ArrayList<>();
+        for (int i = 0; i < 400; i++) {
+            int[] block = new int[1 << 18];
+            Arrays.fill(block, 1);
+            held.add(block);
+        }
+        long sum = 0;
+        for (int i = 0; i < 100_000; i++) sum += new int[1000].length;
+        System.out.println(held.size() + sum);
+    }
+}
+"""
+
+
+def test_a_java_program_may_hold_most_of_its_memory_limit(
+    tmp_path: Path, run_image: RunImage
+) -> None:
+    """400 MB that stays of 512, and garbage beside it."""
+    work = tmp_path / "work"
+    program, items = {"Main.java": JAVA_HOLDING}, [("main-hold", "")]
+    outputs = run_batch(run_image, work, program, items, 5, 512, language="java")
+    assert outcomes(outputs) == {"main-hold": "finished"}
+
+
 def test_a_python_program_compiles_and_runs(
     tmp_path: Path, run_image: RunImage
 ) -> None:
-    """A zip application exec made runs on the locked Python."""
+    """A Python program runs on the locked Python."""
     source = "print(int(open('/data/input').read()) * 2)\n"
     binary, language = {"main.py": source}, "python"
     work = tmp_path / "work"
@@ -1171,133 +1200,6 @@ print('42')
         docker("volume", "rm", "--force", volume)
 
 
-SETUPTOOLS = {
-    "sha256": "ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2",
-    "file_name": "setuptools-84.2.1-py3-none-any.whl",
-    "size": 876263,
-    "name": "setuptools",
-    "version": "84.2.1",
-}
-PROBE_SETUP = """import os, secrets, socket
-from setuptools import setup
-try:
-    socket.create_connection(("1.1.1.1", 53), timeout=3).close()
-    network = True
-except OSError:
-    network = False
-try:
-    open("/env/probe", "w")
-    env_written = True
-except OSError:
-    env_written = False
-with open("probe.py", "w") as module:
-    module.write(
-        f"network = {network}\\nenv_written = {env_written}\\n"
-        f"root = {os.getuid() == 0}\\ntoken = {secrets.token_hex(8)!r}\\n"
-    )
-setup(name="probe", version="1.0", py_modules=["probe"])
-"""
-
-
-def an_sdist(
-    folder: Path, name: str, setup: str, more: dict[str, str] | None = None
-) -> Path:
-    """A source archive of `name` 1.0 in `folder`, built by `setup`, with
-    the `more` files."""
-    import gzip
-    import io
-    import tarfile
-
-    sdist = folder / f"{name}-1.0.tar.gz"
-    files = {
-        "PKG-INFO": f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\n",
-        "setup.py": setup,
-        **(more or {}),
-    }
-    # The same source each time, with no time in its gzip header.
-    with (
-        gzip.GzipFile(sdist, "wb", mtime=0) as packed,
-        tarfile.open(fileobj=packed, mode="w") as archive,
-    ):
-        for path, text in files.items():
-            data = text.encode()
-            info = tarfile.TarInfo(f"{name}-1.0/{path}")
-            info.size = len(data)
-            archive.addfile(info, io.BytesIO(data))
-    return sdist
-
-
-def test_a_locked_source_is_built_once_in_a_box_with_no_network(
-    tmp_path: Path, run_image: RunImage, image: str
-) -> None:
-    """A Python package locked by its source is built on the machine the
-    first time a toolchain needs it, in the compile box: as the box's user,
-    with no network and `/env` read-only. Its wheel is kept in the store,
-    so another toolchain built against the same packages takes it unbuilt.
-    A source that does not build, or whose wheel needs a package the lock
-    lacks, is the step's error, with its build's log."""
-    import hashlib
-    import secrets
-    import shutil
-
-    from conftest import docker
-    from toolchains import document, downloaded, fetch_piece, languages_of, pieces_root
-
-    work = tmp_path / "work"
-    source = "import probe as p\nprint(p.network, p.env_written, p.root, p.token)\n"
-    batch_inputs(work, source, [("main-sdist", "")], memory_limit=128)
-    pieces = store_of(work)
-    fetch_piece(pieces_root(), SETUPTOOLS)
-    platform = json.loads(docker("image", "inspect", image))[0]["Architecture"]
-    platform = "linux-aarch64" if platform == "arm64" else "linux-64"
-    entry = languages_of(document(platform))["python"]
-    archives = downloaded(platform)
-    for record in [*entry["conda"], SETUPTOOLS]:
-        shutil.copyfile((archives / record["sha256"]), pieces / record["sha256"])
-
-    def locking(name: str, setup: str, fingerprint: str) -> None:
-        sdist = an_sdist(work, name, setup)
-        digest = hashlib.sha256(sdist.read_bytes()).hexdigest()
-        sdist.rename(pieces / digest)
-        size = (pieces / digest).stat().st_size
-        piece: dict[str, Any] = {"sha256": digest, "file_name": sdist.name}
-        piece |= {"size": size, "name": name, "version": "1.0"}
-        python = entry | {"fingerprint": fingerprint, "pypi": []}
-        python |= {"sdists": [piece], "build": [SETUPTOOLS]}
-        write_lock(work, platform, {"python": python})
-
-    volume = "primitive-exec-sdist-" + secrets.token_hex(4)
-    docker("volume", "create", volume)
-    try:
-        said = []
-        for fingerprint in ("1" * 64, "2" * 64):
-            locking("probe", PROBE_SETUP, fingerprint)
-            shutil.rmtree(work / "out", ignore_errors=True)
-            outputs = by_run(run_image(work, flags=["--volume", f"{volume}:/cache"]))
-            assert outputs["main-sdist"].get("ended") == "finished", outputs[
-                "main-sdist"
-            ]["log"]
-            said.append(printed(work, outputs["main-sdist"]))
-        assert said[0].split()[:3] == ["False", "False", "False"]
-        assert said[1] == said[0]
-
-        locking("broken", "raise SystemExit('broken on purpose')\n", "3" * 64)
-        shutil.rmtree(work / "out", ignore_errors=True)
-        answer = run_image(work, flags=["--volume", f"{volume}:/cache"])
-        assert "the package broken 1.0 did not build" in answer["error"]
-        assert "broken on purpose" in answer["error"]
-
-        # Its PKG-INFO says it needs nothing; the wheel it builds needs six.
-        needy = "from setuptools import setup\n"
-        needy += "setup(name='needy', version='1.0', install_requires=['six'])\n"
-        locking("needy", needy, "4" * 64)
-        shutil.rmtree(work / "out", ignore_errors=True)
-        answer = run_image(work, flags=["--volume", f"{volume}:/cache"])
-        assert "The package `needy` requires `six`" in answer["error"]
-    finally:
-        docker("volume", "rm", "--force", volume)
-
-
 MARKER_PTH = (
     'import os; open("/work/pth-ran" if os.path.isdir("/work") else "/tmp/pth-ran",'
     ' "w").close()\n'
@@ -1311,36 +1213,29 @@ def test_no_locked_wheels_code_runs_outside_a_box(
 ) -> None:
     """A locked wheel's `.pth` file runs whenever the toolchain's Python
     starts, so exec never starts that Python outside a box once a wheel is
-    installed, not even to check what a built source needs: the mark is
-    left in the program's box alone."""
+    installed: the mark is left in the program's box alone."""
     import hashlib
     import secrets
     import shutil
 
     from conftest import docker
-    from toolchains import document, downloaded, fetch_piece, languages_of, pieces_root
+    from toolchains import document, downloaded, languages_of
 
     work = tmp_path / "work"
-    source = "import os, probe\nprint(os.path.exists('/tmp/pth-ran'))\n"
+    source = "import os\nprint(os.path.exists('/tmp/pth-ran'))\n"
     batch_inputs(work, source, [("main-pth", "")], memory_limit=128)
     pieces = store_of(work)
-    fetch_piece(pieces_root(), SETUPTOOLS)
     platform = json.loads(docker("image", "inspect", image))[0]["Architecture"]
     platform = "linux-aarch64" if platform == "arm64" else "linux-64"
     entry = languages_of(document(platform))["python"]
     archives = downloaded(platform)
-    for record in [*entry["conda"], SETUPTOOLS]:
-        shutil.copyfile((archives / record["sha256"]), pieces / record["sha256"])
+    for record in entry["conda"]:
+        shutil.copyfile(archives / record["sha256"], pieces / record["sha256"])
     wheel = a_wheel(work, "marker", {"marker.pth": MARKER_PTH})
-    sdist = an_sdist(work, "probe", PROBE_SETUP)
-    locked = {}
-    for kind, built in (("pypi", wheel), ("sdists", sdist)):
-        digest = hashlib.sha256(built.read_bytes()).hexdigest()
-        piece: dict[str, Any] = {"sha256": digest, "file_name": built.name}
-        piece |= {"size": built.stat().st_size, "name": built.name.split("-")[0]}
-        locked[kind] = [piece | {"version": "1.0"}]
-        built.rename(pieces / digest)
-    python = entry | locked | {"fingerprint": "7" * 64, "build": [SETUPTOOLS]}
+    digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+    piece = {"sha256": digest, "file_name": wheel.name, "size": wheel.stat().st_size}
+    wheel.rename(pieces / digest)
+    python = entry | {"fingerprint": "7" * 64, "pypi": [piece]}
     write_lock(work, platform, {"python": python})
     volume = "primitive-exec-pth-" + secrets.token_hex(4)
     docker("volume", "create", volume)
@@ -1353,83 +1248,52 @@ def test_no_locked_wheels_code_runs_outside_a_box(
     assert not (work / "pth-ran").exists()
 
 
-TWICE_SETUP = """from setuptools import Extension, setup
-setup(name="twice", version="1.0", ext_modules=[Extension("twice", ["twice.c"])])
-"""
-TWICE_C = """#include <Python.h>
-static PyObject *twice(PyObject *self, PyObject *arg) {
-    return PyLong_FromLong(2 * PyLong_AsLong(arg));
-}
-static PyMethodDef methods[] = {{"twice", twice, METH_O, NULL}, {NULL, NULL, 0, NULL}};
-static struct PyModuleDef module = {PyModuleDef_HEAD_INIT, "twice", NULL, -1, methods};
-PyMODINIT_FUNC PyInit_twice(void) { return PyModule_Create(&module); }
-"""
-
-
-def test_a_locked_source_holding_c_code_builds_with_the_locks_c_compiler(
+def test_wheels_sharing_a_file_and_bundling_others_install_alike_on_every_machine(
     tmp_path: Path, run_image: RunImage, image: str
 ) -> None:
-    """A source holding C code builds with the C compiler its lock holds,
-    gcc at `/env/bin`, in the C build box, which the step must have room
-    for beside exec's own; a lock with no compiler does not build it."""
+    """As eth_abi and eth_rlp both ship `docs/conf.py`, and setuptools the
+    RECORD of each package it bundles, which uv copies rather than links. The
+    last wheel of the lock wins the shared file, whichever of them the
+    machine's store held before."""
     import hashlib
     import secrets
     import shutil
 
     from conftest import docker
-    from toolchains import document, downloaded, fetch_piece, languages_of, pieces_root
+    from toolchains import document, downloaded, languages_of
 
     work = tmp_path / "work"
-    batch_inputs(
-        work,
-        "import twice\nprint(twice.twice(21))\n",
-        [("main-c-sdist", "")],
-        memory_limit=128,
-    )
+    batch_inputs(work, "import docs\nprint(docs.of)\n", [("main-shared", "")])
     pieces = store_of(work)
-    fetch_piece(pieces_root(), SETUPTOOLS)
     platform = json.loads(docker("image", "inspect", image))[0]["Architecture"]
     platform = "linux-aarch64" if platform == "arm64" else "linux-64"
-    languages = languages_of(document(platform))
-    python, c = languages["python"], languages["c"]
-    named = {each["name"]: each for each in [*python["conda"], *c["conda"]]}
-    with_gcc = list(named.values())
+    entry = languages_of(document(platform))["python"]
     archives = downloaded(platform)
-    for record in [*with_gcc, SETUPTOOLS]:
-        shutil.copyfile((archives / record["sha256"]), pieces / record["sha256"])
-    sdist = an_sdist(work, "twice", TWICE_SETUP, {"twice.c": TWICE_C})
-    digest = hashlib.sha256(sdist.read_bytes()).hexdigest()
-    sdist.rename(pieces / digest)
-    piece: dict[str, Any] = {"sha256": digest, "file_name": sdist.name}
-    piece |= {"size": (pieces / digest).stat().st_size}
-    piece |= {"name": "twice", "version": "1.0"}
-
-    def locking(fingerprint: str, conda: list[Any], compiler: str | None) -> None:
-        entry = python | {"fingerprint": fingerprint, "pypi": [], "conda": conda}
-        entry |= {"sdists": [piece], "build": [SETUPTOOLS], "compiler": compiler}
-        write_lock(work, platform, {"python": entry})
-
-    volume = "primitive-exec-c-sdist-" + secrets.token_hex(4)
-    docker("volume", "create", volume)
-    room = limits_of(work) | {"memory_mb": 2048}
-    try:
-        locking("5" * 64, with_gcc, c["picked"])
-        answer = run_image(work, flags=["--volume", f"{volume}:/cache"])
-        assert "compiling needs" in answer["error"], answer
-
-        shutil.rmtree(work / "out", ignore_errors=True)
-        outputs = by_run(run_image(work, room, flags=["--volume", f"{volume}:/cache"]))
-        assert outputs["main-c-sdist"].get("ended") == "finished", outputs[
-            "main-c-sdist"
-        ]["log"]
-        assert printed(work, outputs["main-c-sdist"]) == "42\n"
-
-        locking("6" * 64, python["conda"], None)
-        shutil.rmtree(work / "out", ignore_errors=True)
-        answer = run_image(work, room, flags=["--volume", f"{volume}:/cache"])
-        assert "the package twice 1.0 did not build" in answer["error"]
-    finally:
-        docker("volume", "rm", "--force", volume)
+    for record in entry["conda"]:
+        shutil.copyfile(archives / record["sha256"], pieces / record["sha256"])
+    locked = []
+    for name in ("one", "two", "three", "four"):
+        bundled = f"{name}/_vendor/six-1.0.dist-info/RECORD"
+        files = {"docs/__init__.py": f"of = {name!r}\n", bundled: "six.py,,\n"}
+        wheel = a_wheel(work, name, files)
+        digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+        size = wheel.stat().st_size
+        locked.append({"sha256": digest, "file_name": wheel.name, "size": size})
+        wheel.rename(pieces / digest)
+    python = entry | {"fingerprint": "8" * 64, "pypi": locked}
+    for held, name in zip(locked, ("one", "two", "three", "four"), strict=True):
+        alone = entry | {"fingerprint": "7" * 64, "pypi": [held]}
+        volume = "primitive-exec-shared-" + secrets.token_hex(4)
+        docker("volume", "create", volume)
+        try:
+            for environment, said in ((alone, name), (python, "four")):
+                write_lock(work, platform, {"python": environment})
+                answer = run_image(work, flags=["--volume", f"{volume}:/cache"])
+                assert "error" not in answer, answer["error"]
+                assert printed(work, by_run(answer)["main-shared"]) == f"{said}\n"
+                shutil.rmtree(work / "out")
+        finally:
+            docker("volume", "rm", "--force", volume)
 
 
 @pytest.mark.parametrize(

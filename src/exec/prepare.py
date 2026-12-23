@@ -1,7 +1,7 @@
 """Laying out a step from the job's environment: the inputs of each run,
-each made an item. The job passes each port's value in `PORT_<port>`, one
-JSON text; a port that takes several files or folders has one variable per
-item, `PORT_<port>/<n>` from 0, read as a list even for one item.
+each made an item. The job passes each port's value in `PORT_<port>`
+(`exec.values`); a port that takes several files or folders has one variable
+per item, `PORT_<port>/<n>` from 0, read as a list even for one item.
 """
 
 import functools
@@ -15,12 +15,24 @@ from typing import Any
 from exec.compile.environment import LockedSet
 from exec.inputs import ALONE_RUN, Item, read_item
 from exec.shared import SCHEMA_VERSION, PrimitiveError
+from exec.values import (
+    FromEntrant,
+    FromStep,
+    NoFiles,
+    PerRun,
+    Plain,
+    RunsFile,
+    TaskFile,
+    TaskLock,
+    Value,
+    WorkflowFile,
+    read,
+)
 
 SKIPPED = "skipped"
 """The file a step with no run left writes, so a later step reading it
 leaves its runs out too."""
 PORT = "PORT_"
-ENVIRONMENT = "environment"
 PACKAGES = "unicon/packages"
 
 
@@ -107,24 +119,19 @@ def shaped(kind: Any, port: Any) -> Any:
     return port
 
 
-def per_run(value: Any) -> bool:
-    return isinstance(value, dict) and any(
-        isinstance(value.get(key), list) for key in ("task", "value", "part")
-    )
-
-
 class Step:
     def __init__(self, root: Path, env: Mapping[str, str]) -> None:
         self.root = root
         self.env = env
         self.runs: list[str] = json.loads(env["RUNS"])
         self.types: dict[str, Any] = json.loads(env["TYPES"])
-        self.ports: list[tuple[list[str], Any]] = []
+        self.ports: list[tuple[list[str], Value | PerRun]] = []
         for name, text in sorted(env.items()):
             if name.startswith(PORT):
-                value = json.loads(text)
+                port = name.removeprefix(PORT)
+                value = read(text, port)
                 if value is not None:
-                    self.ports.append((name.removeprefix(PORT).split("/"), value))
+                    self.ports.append((port.split("/"), value))
         self.outputs: dict[str, Any] = {}
         self.made: dict[tuple[str, str], Path] = {}
 
@@ -141,7 +148,7 @@ class Step:
         return found
 
     @functools.cached_property
-    def given(self) -> dict[str, Any]:
+    def submission(self) -> dict[str, Any]:
         path = self.root / "in" / "submission" / "submission.json"
         document = json.loads(path.read_text(encoding="utf-8"))
         if document.get("schema_version") != SCHEMA_VERSION:
@@ -151,10 +158,10 @@ class Step:
 
     def batched(self) -> bool:
         for _, value in self.ports:
-            if per_run(value):
+            if isinstance(value, PerRun):
                 return True
-            if isinstance(value, dict) and "step" in value:
-                document = self.outputs_of(value["step"])
+            if isinstance(value, FromStep):
+                document = self.outputs_of(value.step)
                 if document is not None and "batch" in document:
                     return True
         return False
@@ -165,18 +172,13 @@ class Step:
         submission gave no part for it."""
         found: dict[str, Any] = {}
         for path, value in self.ports:
-            kind = kind_of(self.types, path)
-            # The step's own port, or one program's, not a key a value happens to hold.
-            own = len(path) == (3 if self.programs(path) else 1)
-            if path[-1] == ENVIRONMENT and own:
-                leaf = self.environment(value)
-            else:
-                # An empty mapping is a port given no keys, such as no named files.
-                leaf = {} if value == {} else self.leaf(value, kind, path, index, run)
+            if isinstance(value, PerRun):
+                assert index is not None
+                value = value.values[index]
             held = found
             for key in path[:-1]:
                 held = held.setdefault(key, {})
-            held[path[-1]] = leaf
+            held[path[-1]] = self.given(value, path, run)
         for name, port in found.items():
             inner = self.types.get(name)
             if isinstance(inner, dict):
@@ -190,41 +192,33 @@ class Step:
                 found[name] = shaped(inner, port)
         return found
 
-    def programs(self, path: list[str]) -> bool:
-        return isinstance(self.types.get(path[0]), dict)
-
-    def leaf(
-        self, value: Any, kind: str, path: list[str], index: int | None, run: str | None
-    ) -> Any:
-        port = "/".join(path)
-        if not isinstance(value, dict):
-            return typed(value, kind, port)
-        if "task" in value:
-            return self.placed("task", self.at(value["task"], index), kind)
-        if "value" in value:
-            return typed(self.at(value["value"], index), kind, port)
-        if "entrant" in value:
-            part = self.at(value["part"], index) if "part" in value else None
-            return self.entrant(value["entrant"], part, kind)
-        if "step" in value:
-            return self.output(value["step"], value["output"], kind, run)
-        if "workflow" in value:
-            folder = "workflow" if "pin" not in value else f"pins/{value['pin']}"
-            return self.placed(folder, value["workflow"], kind)
-        if "runs" in value:
-            return self.runs_file(value["runs"])
-        raise PrimitiveError(f"the port {port} is given a pointer to nothing")
-
-    def at(self, value: Any, index: int | None) -> Any:
-        if not isinstance(value, list):
-            return value
-        if index is None:
-            raise PrimitiveError("a step done once is given a value per run")
-        return value[index]
+    def given(self, value: Value, path: list[str], run: str | None) -> Any:
+        """`value` as the port at `path` takes it."""
+        kind = kind_of(self.types, path)
+        match value:
+            case Plain(text):
+                return typed(text, kind, "/".join(path))
+            case NoFiles():
+                return {}
+            case TaskFile(file):
+                return self.placed("task", file, kind)
+            case WorkflowFile(file, pin):
+                folder = "workflow" if pin is None else f"pins/{pin}"
+                return self.placed(folder, file, kind)
+            case FromEntrant(name, part):
+                return self.entrant(name, part, kind)
+            case FromStep(step, output):
+                return self.output(step, output, kind, run)
+            case RunsFile(runs):
+                return self.runs_file(runs)
+            case TaskLock(file, name):
+                server = self.env["GITHUB_SERVER_URL"]
+                store = f"{server}/{PACKAGES}.git/info/lfs/objects"
+                return LockedSet(self.placed("task", file, "file"), name, store)
 
     def entrant(self, name: str, part: int | None, kind: str) -> Any:
         """`StoppedError` for a part the submission did not give."""
-        found = self.given.get(name)
+        found = self.submission.get(name)
         if part is not None and found is not None:
             found = found.get("parts", {}).get(str(part))
             if found is None:
@@ -292,12 +286,6 @@ class Step:
                     )
                 self.outputs[step] = document
         return self.outputs[step]
-
-    def environment(self, value: Any) -> LockedSet:
-        store = f"{self.env['GITHUB_SERVER_URL']}/{PACKAGES}.git/info/lfs/objects"
-        return LockedSet(
-            self.placed("task", value["task"], "file"), value["set"], store
-        )
 
     def runs_file(self, ids: list[str]) -> Path:
         """The entries of `ids`, in that order, from the runs file of the

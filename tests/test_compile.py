@@ -1,5 +1,5 @@
 """Compiling a program's source, in-process: reading the folder, the Python
-zip application, the compile box and the machine's cache.
+program, the compile box and the machine's cache.
 
 The tests that compile need root and isolate, so they run in the privileged
 test container, where `UNICON_TESTS_IN_BOXES` makes a skip a failure.
@@ -10,10 +10,10 @@ import errno
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
-import zipfile
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -29,7 +29,6 @@ from exec.compile import (
     java,
     native,
     notebook,
-    python,
     recipes,
     shared,
     source_folder,
@@ -51,7 +50,6 @@ from toolchains import folder_for
 IN_BOXES = os.environ.get("UNICON_TESTS_IN_BOXES") == "1"
 
 SOURCES = {
-    "python": ("main.py", "print(int(input()) * 2)\n"),
     "c": (
         "main.c",
         '#include <stdio.h>\nint main(void) { int n; scanf("%d", &n);'
@@ -74,9 +72,7 @@ SOURCES = {
 
 def bare(fingerprint: str = "a" * 64, packages: list[str] | None = None) -> Lock:
     """A linux-64 lock of no packages but the conda ones asked by name."""
-    return Lock(
-        fingerprint, "linux-64", {}, [], [], [], [], [], [], packages or [], None, None
-    )
+    return Lock(fingerprint, "linux-64", {}, [], [], [], [], packages or [], None)
 
 
 FOLDERS: dict[str, tuple[dict[str, str], str | None]] = {
@@ -150,18 +146,20 @@ def packed(
     tmp_path: Path, files: dict[str, str], language: str, entry: str | None = None
 ) -> Path:
     """Prepare a folder of `files` and pack it as a Python program, as exec
-    does once the check passes, and return the program."""
+    does once the check passes, unpack it as a box holds it, and return the
+    file it starts from."""
     folder = make_folder(tmp_path / "folder", files)
-    copy = tmp_path / "copy"
+    copy, program = tmp_path / "copy", tmp_path / "program"
     sources = source_folder.prepare((folder,), copy, language, entry)
-    program = tmp_path / "program"
-    python.write_zip_application(copy, sources, program)
-    return program
+    this = recipes.Compile(sources, copy, tmp_path, tmp_path, bare(), 64)
+    recipes.recipe(language).program(this, program)
+    recipes.unpack(program, tmp_path / "unpacked", {})
+    return tmp_path / "unpacked" / recipes.folder_start(program)
 
 
-def run_python(program: Path, stdin: str) -> str:
+def run_python(start: Path, stdin: str) -> str:
     return subprocess.run(
-        [sys.executable, "-I", "-B", str(program)],
+        [sys.executable, "-s", "-E", "-B", str(start)],
         input=stdin,
         capture_output=True,
         text=True,
@@ -463,6 +461,39 @@ def test_a_folder_that_cannot_be_prepared_compiles_nothing(tmp_path: Path) -> No
     assert built.outcome == "compile_error"
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux holds a process to it")
+def test_a_program_that_takes_too_much_memory_to_read_compiles_nothing(
+    tmp_path: Path,
+) -> None:
+    """A notebook is many times its size once read. It is read in a child
+    process held to the compile's memory, so exec, whose memory holds the
+    whole step, goes on."""
+    text = json.dumps({"nbformat": 4, "cells": [], "metadata": [[[]]] * 1_500_000})
+    folder = make_folder(tmp_path / "folder", {"large.ipynb": text})
+    toolchain = Toolchain(tmp_path, bare())
+    built = build.build(
+        (folder,), "ipynb", None, tmp_path / "work", toolchain=toolchain
+    )
+    assert built == build.Built(
+        "reading the program took more than 128 MB of memory and was stopped\n", None
+    )
+
+
+def test_a_program_whose_reading_is_killed_compiles_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def killed(*_: object) -> None:
+        os.kill(os.getpid(), signal.SIGKILL)
+
+    monkeypatch.setattr(build, "prepare", killed)
+    toolchain = Toolchain(tmp_path, bare())
+    built = build.build(
+        (tmp_path,), "python", None, tmp_path / "work", toolchain=toolchain
+    )
+    assert built.program is None
+    assert built.log.startswith("reading the program took more than ")
+
+
 def test_folder_files_lists_regular_files_by_sorted_path(tmp_path: Path) -> None:
     """Nested files are listed by their path; links are left out."""
     folder = make_folder(tmp_path / "f", {"b.c": "", "a/z.c": "", "a/b/y.h": ""})
@@ -689,27 +720,14 @@ def test_a_main_beside_the_entry_is_left_out_for_c_and_cpp(tmp_path: Path) -> No
     assert sources.files == sorted(files)
 
 
-def test_python_packs_to_a_zip_application(tmp_path: Path) -> None:
-    """The program holds the source under `source/` and a launcher as
-    `__main__.py`, behind a shebang line."""
-    name, text = SOURCES["python"]
-    program = packed(tmp_path, {name: text}, "python")
-    assert program.read_bytes().startswith(b"#!/usr/bin/env python3\n")
-    with zipfile.ZipFile(program) as archive:
-        assert archive.read("source/main.py").decode() == text
-        assert "__main__.py" in archive.namelist()
-    assert run_python(program, "21\n") == "42\n"
-
-
 def test_a_python_folder_keeps_its_layout(tmp_path: Path) -> None:
     """Every file goes in with its path, and the entry imports from its own
     folder."""
     files, entry = FOLDERS["python"]
-    program = packed(tmp_path, files, "python", entry)
-    with zipfile.ZipFile(program) as archive:
-        names = set(archive.namelist())
-    assert names == {"__main__.py", *(f"source/{name}" for name in files)}
-    assert run_python(program, "21\n") == "42\n"
+    start = packed(tmp_path, files, "python", entry)
+    held = [name for name, _ in shared.plain_files(tmp_path / "unpacked")]
+    assert held == sorted(files)
+    assert run_python(start, "21\n") == "42\n"
 
 
 def test_a_python_entry_runs_as_the_main_module(tmp_path: Path) -> None:
@@ -719,7 +737,7 @@ def test_a_python_entry_runs_as_the_main_module(tmp_path: Path) -> None:
         "pkg/helper.py": "VALUE = 7\n",
         "run.py": "import sys\nfrom pkg.helper import VALUE\n"
         'if __name__ == "__main__":\n'
-        "    print(VALUE, __file__.endswith('/source/run.py'),"
+        "    print(VALUE, __file__.endswith('/unpacked/run.py'),"
         " sys.modules['__main__'].__file__ == __file__)\n",
     }
     assert run_python(packed(tmp_path, files, "python"), "") == "7 True True\n"
@@ -1041,53 +1059,6 @@ def test_a_changed_fingerprint_of_the_same_language_compiles_again(
     assert len(list((machine / "programs").iterdir())) == 3
 
 
-def test_a_package_that_does_not_build_is_the_steps_error_and_the_saves_build_error(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A locked package that does not build on the machine fails every
-    compile against its toolchain as the step's error, not the program's,
-    assembled once a batch and never cached; a save's packages-only build
-    fails as the build's error, with what the package's build printed."""
-    machine = tmp_path / "cache"
-    machine.mkdir()
-    monkeypatch.setattr(cache, "CACHE", machine)
-    (tmp_path / "toolchain").write_text("tools\n")
-    monkeypatch.setattr(cache, "TOOLCHAIN", tmp_path / "toolchain")
-    tries: list[str] = []
-
-    def assembled(root: Path, lock: environment.Lock) -> None:
-        tries.append(lock.fingerprint)
-        raise environment.BuildError("the package docopt did not build\n")
-
-    monkeypatch.setattr(environment, "assembled", assembled)
-    folder = make_folder(tmp_path / "folder", {"main.py": "print(1)\n"})
-    toolchain = Toolchain(tmp_path, bare())
-
-    for work in ("first", "second"):
-        with pytest.raises(environment.BuildError, match="docopt did not build"):
-            build.build((folder,), "python", None, tmp_path / work, toolchain=toolchain)
-    assert build.make_ready(toolchain) == build.Built(
-        "the package docopt did not build\n", None
-    )
-    assert tries == ["a" * 64]
-    assert not (machine / "programs").exists()
-
-
-def test_a_packages_only_build_is_finished_once_its_toolchain_is_assembled(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    def assembled(root: Path, lock: environment.Lock) -> Path:
-        return tmp_path / lock.fingerprint
-
-    monkeypatch.setattr(environment, "assembled", assembled)
-    toolchain = Toolchain(tmp_path, bare())
-
-    built = build.make_ready(toolchain)
-
-    assert built.outcome == "finished"
-    assert toolchain.environment is not None
-
-
 @pytest.fixture
 def boxes(monkeypatch: pytest.MonkeyPatch) -> None:
     """Give exec the tests' box users and step memory, or skip a test that
@@ -1165,6 +1136,15 @@ def test_the_log_is_cut_at_its_limit(compile_box: Path, tmp_path: Path) -> None:
     assert tool.ok
     assert tool.log.startswith("e" * shared.LOG_LIMIT + "\n[compile log cut at")
     assert f"{300000 - shared.LOG_LIMIT} more bytes left out" in tool.log
+
+
+def test_the_log_holds_no_nul(compile_box: Path, tmp_path: Path) -> None:
+    """A compiler quotes the source, and forge keeps no text with a NUL."""
+    command = [PYTHON, "-c", "print('let a = \\0;')"]
+    tool = build.run_tool(
+        command, compile_box, tmp_path, folder_for("python"), PLAIN, MB
+    )
+    assert tool.log == "let a = \N{REPLACEMENT CHARACTER};\n"
 
 
 def test_a_compiler_that_runs_too_long_is_stopped(
@@ -1292,8 +1272,8 @@ def test_a_program_whose_items_clash_is_a_compile_error(
 
 
 def test_a_build_given_alone_is_answered_alone(boxes: None, tmp_path: Path) -> None:
-    """A step the forge does once, such as a build at the save, gives no
-    value per run, and exec answers with its outputs alone."""
+    """A step forge does once gives no value per run, and exec answers with its
+    outputs alone."""
     write_source(tmp_path / TASK / "1" / "source", "print(1)\n", "python")
     runs = [("alone", {"program": [Task("1/source/")], "language": "python"})]
     attach(tmp_path, runs)
@@ -1352,7 +1332,7 @@ def test_java_with_no_class_to_run_is_a_compile_error(
 def test_a_program_over_the_limit_is_a_compile_error(
     boxes: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The zip application and the jar are written by exec, so their size is
+    """A folder program and a jar are written by exec, so their size is
     checked once written."""
     monkeypatch.setattr(build, "BINARY_LIMIT", 100)
     outputs = compile_step(tmp_path, "print(1)\n" * 100, "python")
@@ -1542,7 +1522,7 @@ def test_a_program_that_cannot_be_written_is_a_compile_error_but_on_a_full_disk(
     def failed(*args: object) -> None:
         raise raised
 
-    monkeypatch.setattr(python, "write_zip_application", failed)
+    monkeypatch.setattr(recipes, "write_folder", failed)
     monkeypatch.setattr(recipes, "copy_plain", failed)
     name = "main.py" if language == "python" else "main.c"
     folder = make_folder(tmp_path / "folder", {name: "int main() {}\n"})

@@ -14,9 +14,9 @@ from pathlib import Path
 LOG_LIMIT = 64 * 1024
 BINARY_LIMIT = 32 * 1024 * 1024
 TOO_LARGE = "the program would be larger than 32 MB\n"
-"""A zip application, a jar or a folder program is written by exec, which
-the compiler's file-size limit does not hold, so its size is checked once
-it is written, and a write that fails is taken as one over it."""
+"""A jar or a folder program is written by exec, which the compiler's
+file-size limit does not hold, so its size is checked once it is written,
+and a write that fails is taken as one over it."""
 DIGEST = re.compile(r"^[0-9a-f]{64}$")
 PLAIN_START = re.compile(r"[A-Za-z0-9_]")
 C_LITERAL = (

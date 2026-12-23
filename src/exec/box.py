@@ -27,8 +27,8 @@ back."""
 ISOLATE = "/usr/local/bin/isolate"
 LAUNCHER = "/usr/local/bin/box-launch"
 """The image's box launcher, from `src/box-launch.c`, which every program
-starts through: its seccomp filter refuses the keyring, inotify and
-fanotify calls, whose kernel objects boxes share."""
+starts through: its seccomp filter refuses the calls that reach kernel
+objects boxes share."""
 LAUNCHER_CHECK_KB = 64 * 1024
 """The memory, and the tmpfs, of the box the launcher's self-test runs in."""
 ISOLATE_CONFIG = Path("/usr/local/etc/isolate")
@@ -69,9 +69,11 @@ GPU_SCRIPT = Path(__file__).with_name("gpu.py")
 WIPE_CGROUP = CGROUP / "wipe"
 """Where the wipe runs, beside the step's cgroup, so the memory its CUDA
 context takes is not the step's."""
+USR = Path("/usr")
+"""The image's own files, which isolate binds into every box."""
 DATA_CGROUP = CGROUP / "data"
-"""Where exec reads the programs' data ahead, beside the step's cgroup, so
-the step's cap never drops a data file's pages before its box reads them.
+"""Where exec reads ahead the files its boxes see, beside the step's cgroup,
+so the step's cap never drops a file's pages before a box reads them.
 They are clean page cache, which the kernel takes back when the machine
 needs the memory."""
 BOX_LINKS = {
@@ -212,14 +214,14 @@ def link_file(source: Path, placed: Path) -> None:
     placed.chmod(DATA_MODE)
 
 
-def read_ahead(data: Iterable[Path]) -> None:
-    """Read each data file just before the box that reads it starts, so its
+def read_ahead(sources: Iterable[Path]) -> None:
+    """Read each file and folder before the box that reads it starts, so its
     page cache is charged to `DATA_CGROUP` and not to the box: a page is
     charged to the cgroup of the process that first reads it."""
     pid = str(os.getpid())
     (DATA_CGROUP / "cgroup.procs").write_text(pid)
     try:
-        read_files(data)
+        read_files(sources)
     finally:
         (MAIN_CGROUP / "cgroup.procs").write_text(pid)
 
@@ -239,6 +241,19 @@ def read_files(sources: Iterable[Path]) -> None:
                 mmap.mmap(file.fileno(), 0, prot=mmap.PROT_READ) as mapped,
             ):
                 mapped.madvise(MADV_POPULATE_READ)
+
+
+def give_back(group: Path) -> None:
+    """Have the kernel drop what the cgroup `group` brought into memory, the
+    pages of files it read and the names it looked up, which would outlive a
+    box for a later one to find. The kernel answers EAGAIN when it could not
+    drop everything the group holds, once it has dropped all of that kind."""
+    reclaim = os.open(group / "memory.reclaim", os.O_WRONLY)
+    try:
+        with contextlib.suppress(BlockingIOError):
+            os.write(reclaim, (group / "memory.current").read_bytes())
+    finally:
+        os.close(reclaim)
 
 
 def data_binding(folder: Path) -> str:
@@ -390,7 +405,7 @@ def box_users() -> range:
 
 
 def step_memory_kb() -> int:
-    """The step's memory, from `UNICON_STEP_MEMORY_MB`, which the forge's
+    """The step's memory, from `UNICON_STEP_MEMORY_MB`, which forge's
     planner gave the step. The step is capped at it; exec does not work it
     out again."""
     text = os.environ.get(STEP_MEMORY_VARIABLE)
@@ -624,6 +639,7 @@ def fresh_box(number: int, size_kb: int) -> Iterator[Path]:
 
 def close_box(number: int, folder: Path) -> None:
     unmount(folder)
+    give_back(BOX_CGROUPS / f"box-{number}")
     isolate_box(number, "--cleanup")
 
 

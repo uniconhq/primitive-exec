@@ -70,7 +70,7 @@ COPY --from=isolate /out/ /
 COPY src/exec/ /usr/local/lib/unicon-exec/exec/
 RUN python3 -m compileall -q /usr/local/lib/unicon-exec
 COPY --chmod=0755 src/command.py /usr/local/bin/exec
-# exec reads its own declaration for what it declares of a source's build.
+# exec reads its own declaration for the memory each language's compile takes.
 COPY primitive.yaml /usr/local/lib/unicon-exec/primitive.yaml
 
 # The toolchain line, part of every compiled program's key and every

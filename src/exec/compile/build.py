@@ -25,7 +25,8 @@ from exec.box import (
     room_kb,
 )
 from exec.compile import cache
-from exec.compile.environment import BuildError, Toolchain, tool
+from exec.compile.apart import ChildError, apart
+from exec.compile.environment import Toolchain, tool
 from exec.compile.recipes import Compile, Recipe, build_memory_kb, recipe
 from exec.compile.shared import (
     BINARY_LIMIT,
@@ -63,17 +64,15 @@ class Tool:
 @dataclass(frozen=True)
 class Built:
     """A compile. `lasting` is false for a compile stopped at a limit, which
-    a busy machine can reach where another would not, so it is not cached.
-    A build with no program is `ready` when its packages are."""
+    a busy machine can reach where another would not, so it is not cached."""
 
     log: str
     program: Path | None
     lasting: bool = True
-    ready: bool = False
 
     @property
     def outcome(self) -> str:
-        return "finished" if self.program is not None or self.ready else "compile_error"
+        return "finished" if self.program is not None else "compile_error"
 
 
 def check_room(memory_kb: int, compile_kb: int) -> None:
@@ -97,15 +96,25 @@ def build(
     toolchain: Toolchain,
 ) -> Built:
     """Compile `program`, its items' files and folders put in one folder,
-    into `work/program`."""
+    into `work/program`. The program is read in a child process held to the
+    compile box's memory, which the step has room for: a file of the
+    entrant's may take many times its size to read."""
     work.mkdir()
     copy, made = work / "source", work / "program"
+    deadline = time.monotonic() + PREPARE_SECONDS
+    memory_kb = build_memory_kb(language)
     try:
-        sources = prepare(
-            program, copy, language, entry, time.monotonic() + PREPARE_SECONDS
+        sources = apart(
+            lambda: prepare(program, copy, language, entry, deadline), memory_kb
         )
     except CompileError as error:
         return Built(f"{error}\n", None)
+    except MemoryError, ChildError:
+        return Built(
+            f"reading the program took more than {memory_kb // 1024} MB of memory"
+            " and was stopped\n",
+            None,
+        )
     key = cache.key(
         cache.toolchain(),
         language,
@@ -125,16 +134,6 @@ def build(
     return built
 
 
-def make_ready(toolchain: Toolchain) -> Built:
-    """Assemble `toolchain` with no program, as a save does to check that
-    its packages build on the machine."""
-    try:
-        toolchain.folder()
-    except BuildError as error:
-        return Built(error.log, None)
-    return Built("", None, ready=True)
-
-
 def compile_sources(
     sources: Sources,
     copy: Path,
@@ -142,8 +141,7 @@ def compile_sources(
     work: Path,
     toolchain: Toolchain,
 ) -> Built:
-    """Compile the prepared copy at `copy` in a fresh compile box. A locked
-    package that does not build is the step's error, never the program's."""
+    """Compile the prepared copy at `copy` in a fresh compile box."""
     started = time.monotonic()
     program = work / "program"
     own = recipe(language)
@@ -219,7 +217,8 @@ def run_tool(
 ) -> Tool:
     """Run a compiler in the compile box. Its log is kept up to `LOG_LIMIT`
     bytes; the rest is read and counted, so the compiler never waits on a
-    full pipe.
+    full pipe. No text forge keeps may hold a NUL, which a compiler quoting
+    the source may print.
     """
     meta, errors = work / "meta", work / "errors"
     limits = Limits(COMPILE_SECONDS, COMPILE_SECONDS, memory_kb, own.processes)
@@ -253,7 +252,9 @@ def run_tool(
     found = read_meta(meta)
     status = found.get("status", "")
     check_isolate(code, found, errors, "the compiler")
-    log = kept.decode("utf-8", errors="replace")
+    log = kept.decode("utf-8", errors="replace").replace(
+        "\0", "\N{REPLACEMENT CHARACTER}"
+    )
     if dropped:
         log += (
             f"\n[compile log cut at {LOG_LIMIT} bytes; {dropped} more bytes left out]\n"

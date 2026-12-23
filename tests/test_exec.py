@@ -5,8 +5,10 @@ container `tests/Dockerfile` builds on the image.
 """
 
 import contextlib
+import ctypes
 import errno
 import json
+import mmap
 import os
 import re
 import resource
@@ -16,8 +18,9 @@ import sys
 import time
 import traceback
 import zipfile
+from collections.abc import Iterator
 from decimal import Decimal
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import pytest
@@ -44,9 +47,9 @@ from support import (
     printed,
     returned_outcomes,
     stepped,
-    write_lock,
     write_step,
 )
+from toolchains import folder_for
 
 IN_BOXES = os.environ.get("UNICON_TESTS_IN_BOXES") == "1"
 """Set in the test container, where a test that runs programs must run:
@@ -247,15 +250,9 @@ def test_values_error_names_every_way_a_run_does_not_finish() -> None:
     assert set(report.ENDED) == ended - {"finished"}
 
 
-def test_a_program_is_checked_against_its_languages_format(tmp_path: Path) -> None:
-    """Each format is told by content, and a program the cache gave back
-    that is not in its language's format is an error; the start a jar or a
-    folder program names is read from it."""
+def test_the_start_a_program_names_is_read_from_it(tmp_path: Path) -> None:
     native = tmp_path / "native"
     native.write_bytes(b"\x7fELF" + bytes(60))
-    python = tmp_path / "python"
-    with zipfile.ZipFile(python, "w") as archive:
-        archive.writestr("__main__.py", "print(1)\n")
     java = tmp_path / "java"
     with zipfile.ZipFile(java, "w") as archive:
         archive.writestr("META-INF/MANIFEST.MF", "Main-Class: app.Main\r\n")
@@ -263,16 +260,9 @@ def test_a_program_is_checked_against_its_languages_format(tmp_path: Path) -> No
     with zipfile.ZipFile(folder, "w") as archive:
         archive.comment = b"lib/main.rb"
         archive.writestr("lib/main.rb", "puts 1\n")
-    other = tmp_path / "other"
-    other.write_text("#!/bin/sh\necho hi\n")
     assert recipes.start_of("rust", native) is None
-    assert recipes.start_of("python", python) is None
     assert recipes.start_of("kotlin", java) == "app.Main"
     assert recipes.start_of("ruby", folder) == "lib/main.rb"
-    with pytest.raises(shared.PrimitiveError, match="not a native executable"):
-        recipes.start_of("c", other)
-    with pytest.raises(shared.PrimitiveError, match="not a folder of files"):
-        recipes.start_of("javascript", java)
 
 
 def written(work: Path, **changed: Any) -> list[tuple[str, dict[str, Any]]]:
@@ -321,21 +311,6 @@ def test_an_input_that_does_not_hold_is_named_with_its_run(tmp_path: Path) -> No
     )
 
 
-def test_a_build_with_no_program_reads_only_its_language_and_packages(
-    tmp_path: Path,
-) -> None:
-    """The build form may give no program, to make its language's locked
-    packages ready alone."""
-    environment = write_lock(tmp_path, "linux-64", {})
-    ports = {"language": "python", "environment": environment}
-    write_step(tmp_path, [("packages", ports)])
-    (read,) = prepared(tmp_path)
-    assert read.form == "build"
-    assert read.source is not None and read.source.program == ()
-    assert read.source.environment.lock == tmp_path / TASK / "lock.json"
-    assert read.source.environment.set == "task"
-
-
 def test_every_input_is_read(tmp_path: Path) -> None:
     """A run's program, one item or several, files and folders, its language,
     entry, data, manifest and limits are read as given."""
@@ -372,7 +347,7 @@ def test_one_program_item_is_read_as_a_list_of_one(tmp_path: Path) -> None:
 
 
 def test_inputs_given_alone_are_one_item(tmp_path: Path) -> None:
-    """A step the forge does once gives its inputs alone, not per run:
+    """A step forge does once gives its inputs alone, not per run:
     they are read as one item, marked to be answered alone."""
     write_step(tmp_path, batch_ports(tmp_path, "", [("main-1", "")]), batched=False)
     (read,) = prepared(tmp_path)
@@ -582,6 +557,78 @@ def test_a_program_of_two_items_imports_one_from_the_other(
     assert printed(work, outputs) == "7\n"
 
 
+SQUARED = """
+def square(value):
+    return value * value
+
+
+if __name__ == "__main__":
+    with {pool} as pool:
+        print(list(pool.map(square, [1, 2, 3])))
+"""
+FROM_ITS_FOLDER = {
+    "pool": (
+        "main.py",
+        "from multiprocessing import Pool\n" + SQUARED.format(pool="Pool(2)"),
+        "[1, 4, 9]\n",
+    ),
+    "executor": (
+        "app/main.py",
+        "from concurrent.futures import ProcessPoolExecutor\n"
+        + SQUARED.format(pool="ProcessPoolExecutor(2)"),
+        "[1, 4, 9]\n",
+    ),
+    "file": (
+        "app/main.py",
+        "from pathlib import Path\n"
+        'print(Path(__file__).with_name("beside.txt").read_text())\n',
+        "read\n",
+    ),
+    "import": (
+        "app/main.py",
+        "import sys\nimport beside\nprint(beside.WORD, sys.path[0])\n"
+        'print([path for path in sys.path[1:] if not path.startswith("/env/lib/")])\n',
+        "imported /box/program/app\n[]\n",
+    ),
+    "traceback": (
+        "app/main.py",
+        "import traceback\ntry:\n    1 / 0\nexcept ZeroDivisionError:\n"
+        '    print(traceback.format_exc().split("\\n")[1:3])\n',
+        "['  File \"/box/program/app/main.py\", line 3, in <module>', '    1 / 0']\n",
+    ),
+}
+"""A Python program's entry, its code, and what it prints when it runs as
+`python3 <entry>` runs it, with `beside.py` and `beside.txt` beside it."""
+
+
+@pytest.mark.parametrize("language", ["python", "ipynb"])
+@pytest.mark.parametrize("case", sorted(FROM_ITS_FOLDER))
+def test_python_runs_from_its_own_folder(
+    boxes: None, tmp_path: Path, case: str, language: str
+) -> None:
+    """A program or notebook may start processes that run its file again,
+    open a file beside it and import a module beside it. It imports from
+    nowhere else but its toolchain."""
+    entry, code, expected = FROM_ITS_FOLDER[case]
+    if language == "ipynb":
+        entry = entry.replace(".py", ".ipynb")
+        expected = expected.replace(".py", ".ipynb").replace("line 3", "line 5")
+        cell = {"cell_type": "code", "source": code}
+        code = json.dumps({"nbformat": 4, "cells": [cell]})
+    folder = PurePosixPath(entry).parent
+    source = {
+        entry: code,
+        str(folder / "beside.py"): 'WORD = "imported"\n',
+        str(folder / "beside.txt"): "read",
+    }
+    runs = batch_ports(tmp_path, source, [("main-1", "")], language=language)
+    runs[0][1]["entry"] = entry
+    write_step(tmp_path, runs)
+    assert stepped(tmp_path) == 0
+    outputs = by_run(json.loads((tmp_path / "outputs.json").read_text()))["main-1"]
+    assert (outputs["ended"], printed(tmp_path, outputs)) == ("finished", expected)
+
+
 def test_a_run_cannot_change_its_data_for_a_later_run(
     boxes: None, tmp_path: Path
 ) -> None:
@@ -739,15 +786,16 @@ def test_a_cpu_limit_above_the_wall_limit_is_stopped_by_the_wall(run: Any) -> No
 
 
 def test_output_over_the_limit(run: Any, tmp_path: Path) -> None:
-    """Printing too much is an output limit, and the output is cut at the
-    limit. The output goes to exec through a pipe, so 32 MB of it costs a
-    64 MB box nothing of its memory."""
+    """Printing too much is an output limit, and only the first 1 MB is kept,
+    so a step whose every run does it still uploads little. The output goes to
+    exec through a pipe, so 32 MB of it costs a 64 MB box nothing of its
+    memory."""
     result = run([("main-flood", "flood\n")], cpu_time_limit=10, memory_limit=64)
     outputs = by_run(result)["main-flood"]
     assert outputs["ended"] == "output_limit"
     assert outputs["memory_kb"] < 32 * 1024
     output = tmp_path / "work" / "out" / "1" / "output"
-    assert (output / "stdout").stat().st_size == shared.OUTPUT_LIMIT
+    assert (output / "stdout").stat().st_size == shared.KEPT_OVER_LIMIT
 
 
 def test_processes_left_behind_are_killed(run: Any) -> None:
@@ -1045,6 +1093,123 @@ def test_a_run_can_watch_no_file(run: Any, tmp_path: Path) -> None:
         "inotify_init1 ENOSYS",
         "fanotify_init ENOSYS",
     ]
+
+
+def test_a_run_can_neither_drop_nor_ask_for_a_files_pages(
+    run: Any, tmp_path: Path
+) -> None:
+    """A file boxes share is one set of pages in the machine's memory, and
+    its names one set too: the box launcher's filter refuses the calls that
+    drop them, move them, or say which are there."""
+    outputs = by_run(run([("main-1", "shared-pages\n")]))
+    assert printed(tmp_path / "work", outputs["main-1"]).splitlines() == [
+        "fadvise64 ENOSYS",
+        "cachestat ENOSYS",
+        "preadv2 ENOSYS",
+        "io_setup ENOSYS",
+        "openat2 ENOSYS",
+        "mbind ENOSYS",
+        "move_pages ENOSYS",
+        "migrate_pages ENOSYS",
+    ]
+
+
+def test_what_a_run_brings_into_memory_goes_with_its_box(
+    run: Any, unread: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run reads pages of a file nothing had read, and looks up names no
+    folder holds. The kernel would keep both, for a later box to find."""
+    monkeypatch.setattr(programs, "read_ahead", lambda _: None)
+    names = [f"/usr/lib/absent-{os.urandom(8).hex()}" for _ in range(64)]
+    marks = "\n".join(["leave-marks", str(unread), *names])
+    outputs = by_run(run([("main-1", marks)]))
+    lines = printed(tmp_path / "work", outputs["main-1"]).split()
+    assert int(lines[1]) > 100
+    kept = pages_in_memory(unread), sum(map(remembered, names))
+    assert kept == (0, 0)
+
+
+def test_every_system_file_is_in_memory_before_the_first_box(
+    run: Any, unread: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """So no run is the first to read one, and the reads change nothing a
+    later run could tell."""
+    in_memory = []
+    execute = programs.execute
+
+    def looked(*given: Any) -> box.Run:
+        in_memory.append(pages_in_memory(unread))
+        return execute(*given)
+
+    monkeypatch.setattr(programs, "execute", looked)
+    run([("main-1", "double\n21\n")])
+    assert in_memory == [unread.stat().st_size // mmap.PAGESIZE]
+
+
+def test_the_toolchain_is_in_memory_before_the_first_box(
+    run: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After a restart nothing of `/env` is in memory. The first run finds it
+    there all the same, so it is measured as the next one is."""
+    toolchain = [path for path in folder_for("python").rglob("*") if is_plain(path)]
+    for path in toolchain:
+        drop_from_memory(path)
+    left_out = []
+    execute = programs.execute
+
+    def looked(*given: Any) -> box.Run:
+        left_out.append(sum(pages_in_memory(path) == 0 for path in toolchain))
+        return execute(*given)
+
+    monkeypatch.setattr(programs, "execute", looked)
+    outputs = by_run(run([("main-1", "double\n21\n"), ("main-2", "double\n21\n")]))
+    assert left_out == [0, 0]
+    first, second = (outputs[name]["memory_kb"] for name in ("main-1", "main-2"))
+    assert abs(first - second) < 1024
+
+
+def is_plain(path: Path) -> bool:
+    return path.is_file() and not path.is_symlink() and path.stat().st_size > 0
+
+
+@pytest.fixture
+def unread(boxes: None) -> Iterator[Path]:
+    """A system file of 32 MB that nothing has read, so it is on disk only."""
+    path = Path("/usr/lib/unread")
+    try:
+        write_large_input(path, 32)
+        yield path
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def drop_from_memory(path: Path) -> None:
+    with path.open("rb") as stream:
+        os.posix_fadvise(stream.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+
+
+def pages_in_memory(path: Path) -> int:
+    """How many of a file's pages the kernel holds, which it tells root."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    size = path.stat().st_size
+    found = (ctypes.c_ubyte * -(-size // mmap.PAGESIZE))()
+    with path.open("rb") as stream:
+        # A private mapping may be written, which ctypes needs for its address.
+        with mmap.mmap(stream.fileno(), size, mmap.MAP_PRIVATE) as mapped:
+            start = ctypes.addressof(ctypes.c_char.from_buffer(mapped))
+            assert (
+                libc.mincore(ctypes.c_void_p(start), ctypes.c_size_t(size), found) == 0
+            )
+    return sum(each & 1 for each in found)
+
+
+def remembered(name: str) -> bool:
+    """Whether the kernel holds what it found when `name`, which is absent,
+    was looked up: openat2 with RESOLVE_CACHED looks no further."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    how = (ctypes.c_uint64 * 3)(os.O_RDONLY, 0, 0x20)
+    assert libc.syscall(437, -100, name.encode(), how, ctypes.c_size_t(24)) < 0
+    return ctypes.get_errno() != errno.EAGAIN
 
 
 def test_a_run_cannot_take_the_launchers_filter_off(run: Any, tmp_path: Path) -> None:
@@ -1862,6 +2027,50 @@ def test_an_outbox_holding_a_name_an_upload_refuses_is_over_its_cap(
     assert [path.name for path in target.iterdir()] == ["stdout"]
 
 
+@pytest.mark.parametrize(
+    ("paths", "fits"),
+    [
+        (["Plot.svg", "plot.svg"], False),
+        (["stra\u00dfe", "STRASSE"], False),
+        (["Deep/one", "deep/one"], False),
+        (["STDOUT"], False),
+        (["Deep/one", "deep/two"], True),
+    ],
+    ids=["case", "folded", "folder", "stdout", "apart"],
+)
+def test_an_outbox_holding_two_files_forge_takes_for_one_is_over_its_cap(
+    tmp_path: Path, paths: list[str], fits: bool
+) -> None:
+    """Forge takes two paths that differ only in case for one file."""
+    assert copies_whole(tmp_path, paths) is fits
+
+
+@pytest.mark.parametrize(("longer", "fits"), [(0, True), (1, False)])
+@pytest.mark.parametrize("letter", ["f", "\u00e9"], ids=["ascii", "accented"])
+def test_a_path_too_long_for_an_upload_is_over_the_outboxs_cap(
+    tmp_path: Path, letter: str, longer: int, fits: bool
+) -> None:
+    """A path is measured in bytes, not letters."""
+    folder = "/".join(["d" * 199] * 4) + "/"
+    name = letter * ((shared.OUTBOX_PATH - len(folder)) // len(letter.encode()))
+    assert copies_whole(tmp_path, [folder + name + "x" * longer]) is fits
+
+
+def copies_whole(tmp_path: Path, paths: list[str]) -> bool:
+    """Whether an outbox of files at `paths` is copied, all of it or none."""
+    outbox = tmp_path / "box"
+    for path in paths:
+        (outbox / path).parent.mkdir(parents=True, exist_ok=True)
+        (outbox / path).write_bytes(b"x")
+    target = tmp_path / "output"
+    target.mkdir()
+    (target / "stdout").write_text("printed")
+    fits = report.copy_outbox(outbox, target, 100, shared.OUTBOX_FILES)
+    left = {str(p.relative_to(target)) for p in target.rglob("*") if p.is_file()}
+    assert left == {"stdout"} | (set(paths) if fits else set())
+    return fits
+
+
 def test_an_outbox_that_is_a_link_is_copied_as_empty(tmp_path: Path) -> None:
     hidden = write_outbox(tmp_path / "hidden", {"token": b"secret"})
     (tmp_path / "box").symlink_to(hidden)
@@ -1919,13 +2128,14 @@ MB = 1024 * 1024
 def test_what_is_printed_and_left_share_the_output_limit(
     run: Any, tmp_path: Path, left: int, outcome: str
 ) -> None:
-    """Over the limit, what it printed is kept and nothing else."""
+    """Over the limit, the start of what it printed is kept and nothing else."""
     work = tmp_path / "work"
     item = ("main-1", f"outbox-size\n{16 * MB} {left}\n")
     outputs = by_run(run([item], cpu_time_limit=4, memory_limit=128))["main-1"]
     assert outputs["ended"] == outcome
     folder = work / "out" / "1" / "output"
-    assert (folder / "stdout").stat().st_size == 16 * MB
+    kept = 16 * MB if outcome == "finished" else shared.KEPT_OVER_LIMIT
+    assert (folder / "stdout").stat().st_size == kept
     names = sorted(path.name for path in folder.iterdir())
     if outcome == "finished":
         assert names == ["kept", "left", "stdout"]
@@ -1950,6 +2160,19 @@ def test_an_outbox_of_too_many_entries_is_over_the_output_limit(
     folder = work / "out" / "1" / "output"
     kept = 1 + (files + 10 if outcome == "finished" else 0)
     assert len(list(folder.iterdir())) == kept
+
+
+def test_an_outbox_deeper_than_a_path_may_be_is_over_the_output_limit(
+    run: Any, tmp_path: Path
+) -> None:
+    """Thirty folders of 250 letters, one in the other: no path that long
+    can be opened, and the step goes on."""
+    outputs = by_run(
+        run([("main-1", "outbox-deep\n30\n"), ("main-2", "outbox-where\n")])
+    )
+    assert outputs["main-1"]["ended"] == "output_limit"
+    assert printed(tmp_path / "work", outputs["main-1"]) == "made them\n"
+    assert outputs["main-2"]["ended"] == "finished"
 
 
 def test_each_run_gets_a_fresh_empty_outbox(run: Any, tmp_path: Path) -> None:

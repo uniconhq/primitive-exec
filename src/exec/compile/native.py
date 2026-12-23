@@ -8,7 +8,6 @@ from pathlib import Path, PurePosixPath
 from exec.compile.environment import Lock, tool
 from exec.compile.shared import Sources, argument
 
-ELF_MAGIC = b"\x7fELF"
 RUST_MAIN = re.compile(r"(?<![\w.:])fn\s++main\s*+\(")
 """A function named `main`: `fn main(`, not a method reached through `.`
 or a path."""

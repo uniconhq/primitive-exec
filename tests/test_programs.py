@@ -468,14 +468,18 @@ def test_a_program_reads_no_other_programs_files(run: Any) -> None:
     assert facts["secret"]["stopped_by"] == "pry"
 
 
-def test_a_link_opens_only_the_way_it_runs(run: Any) -> None:
+def test_a_program_can_neither_turn_a_link_round_nor_change_it(run: Any) -> None:
+    """Each end opens only the way the link runs, and neither program can
+    change who may open it or how much it holds, so the other can always
+    open its end and write what fits in a pipe."""
     programs = {
         "a": program("pipe-ways", manifest=NOTES, stops_others=True),
         "b": program("sleep"),
         "c": program("sleep"),
     }
     facts = one(run, programs, ["a -> c", "a -> b", "c -> a", "b -> a"])
-    assert facts["a"]["values"]["message"] == "['EACCES', 'EACCES', 'EPERM']"
+    kept = ["EACCES", "EPERM", "EPERM", "EPERM", "EPERM"]
+    assert json.loads(facts["a"]["values"]["message"]) == {"to": kept, "from": kept}
 
 
 def test_standard_output_cannot_be_reopened(run: Any) -> None:
@@ -821,18 +825,25 @@ def test_each_program_has_the_whole_output_limit_of_its_own(
     assert left == (["big", "stdout"] if ended == "finished" else ["stdout"])
 
 
+def test_a_program_printing_over_the_limit_keeps_the_first_mb(run: Any) -> None:
+    done = run([("main-1", {"over": program("flood")}, [])])
+    assert done.facts("main-1")["over"]["ended"] == "output_limit"
+    printed = done.work / "out/1/over/stdout"
+    assert printed.stat().st_size == shared.KEPT_OVER_LIMIT
+
+
 @pytest.mark.parametrize(
     ("files", "ended"),
     [
-        (shared.OUTBOX_FILES, "finished"),
-        (shared.OUTBOX_FILES + 1, "output_limit"),
+        (shared.OUTBOX_FILES // 2, "finished"),
+        (shared.OUTBOX_FILES // 2 + 1, "output_limit"),
     ],
 )
-def test_each_program_has_the_whole_outbox_entries_of_its_own(
+def test_each_program_has_an_equal_share_of_a_runs_outbox_entries(
     run: Any, files: int, ended: str
 ) -> None:
-    """Each of two programs may give back as many entries as one alone may;
-    one over it keeps only what it printed and stops the other."""
+    """Each of two programs may give back half as many entries as one alone
+    may; one over it keeps only what it printed and stops the other."""
     programs = {
         "a": program("sleep", cpu_time_limit=5),
         "big": program(f"leave-files {files}", stops_others=True),

@@ -17,7 +17,7 @@ from exec.compile.shared import (
     copy_plain,
     write_folder,
 )
-from exec.shared import PrimitiveError, form, no_room, source_builds
+from exec.shared import PrimitiveError, form, no_room
 
 PROCESSES = 128
 """A box user's processes and threads, compile or run, which isolate counts
@@ -76,11 +76,10 @@ class Launch:
 
 @dataclass(frozen=True)
 class Format:
-    """A format a program is in: `unpacked` means a box holds it as a folder
-    at `PROGRAM` rather than as the one file."""
+    """A format a program is in: `start` reads the file or class the run
+    starts from, and `unpacked` means a box holds it as a folder at
+    `PROGRAM` rather than as the one file."""
 
-    name: str
-    detect: Callable[[Path], bool]
     start: Callable[[Path], str | None] = lambda _: None
     unpacked: bool = False
     executable: bool = False
@@ -125,42 +124,16 @@ class Recipe:
         return "notebooks" if self.name == "notebook" else f"{self.name} sources"
 
 
-def is_elf(path: Path) -> bool:
-    with path.open("rb") as stream:
-        return stream.read(4) == native.ELF_MAGIC
-
-
-def zip_names(path: Path) -> set[str] | None:
-    if not zipfile.is_zipfile(path):
-        return None
-    with zipfile.ZipFile(path) as archive:
-        return set(archive.namelist())
-
-
-def is_zip_application(path: Path) -> bool:
-    return "__main__.py" in (zip_names(path) or set())
-
-
-def is_jar(path: Path) -> bool:
-    return java.MANIFEST in (zip_names(path) or set())
-
-
-def is_folder(path: Path) -> bool:
+def folder_start(path: Path) -> str:
     """A folder program is a zip archive whose comment names the file the
     run starts from."""
-    names = zip_names(path)
-    return names is not None and folder_start(path) in names
-
-
-def folder_start(path: Path) -> str:
     with zipfile.ZipFile(path) as archive:
         return archive.comment.decode("utf-8", "replace")
 
 
-NATIVE = Format("a native executable", is_elf, executable=True)
-ZIP_APPLICATION = Format("a Python zip application", is_zip_application)
-JAR = Format("a Java jar", is_jar, java.jar_main_class)
-FOLDER = Format("a folder of files", is_folder, folder_start, unpacked=True)
+NATIVE = Format(executable=True)
+JAR = Format(java.jar_main_class)
+FOLDER = Format(folder_start, unpacked=True)
 
 
 def copied_folder(c: Compile, target: Path) -> None:
@@ -203,11 +176,6 @@ def native_run(_: Launch) -> list[str]:
     return [PROGRAM]
 
 
-def python_run(launch: Launch) -> list[str]:
-    assert launch.folder is not None
-    return [tool(launch.folder, "python3"), "-I", "-B", PROGRAM]
-
-
 def jvm_run(launch: Launch, *libraries: str) -> list[str]:
     """Runs the manifest's main class with `-cp`: `-jar` would take the
     manifest's class path alone."""
@@ -218,6 +186,9 @@ def jvm_run(launch: Launch, *libraries: str) -> list[str]:
         f"-Xmx{max(16, launch.memory_mb)}m",
         "-Xss64m",
         "-XX:+UseSerialGC",
+        # New objects get a sixth of the heap, not the JVM's third, so a
+        # program can hold most of its memory limit.
+        "-XX:NewRatio=5",
         "-XX:-UsePerfData",
         "-XX:+ExitOnOutOfMemoryError",
         java.JVM_THREADS,
@@ -234,6 +205,10 @@ def unpacked_run(name: str, *options: str) -> Callable[[Launch], list[str]]:
         return [tool(launch.folder, name), *options, f"{PROGRAM}/{launch.start}"]
 
     return run
+
+
+python_run = unpacked_run("python3", "-s", "-E", "-B")
+"""`-I` would keep the entry's own folder off the import path too."""
 
 
 def node_run(launch: Launch) -> list[str]:
@@ -333,8 +308,8 @@ RECIPES: dict[str, Recipe] = {
         "Python",
         (".py",),
         lambda c: python.command(c.sources, "python3"),
-        lambda c, target: python.write_zip_application(c.copy, c.sources, target),
-        ZIP_APPLICATION,
+        copied_folder,
+        FOLDER,
         python_run,
         holds_main=lambda text: python.PYTHON_MAIN.search(text) is not None,
         mains=('checks __name__ == "__main__"', 'check __name__ == "__main__"'),
@@ -344,8 +319,8 @@ RECIPES: dict[str, Recipe] = {
         "notebook",
         (".ipynb",),
         lambda c: python.command(c.sources, "python3"),
-        lambda c, target: python.write_zip_application(c.copy, c.sources, target),
-        ZIP_APPLICATION,
+        copied_folder,
+        FOLDER,
         python_run,
         prepared=notebook.joined,
         run_env=THREADS,
@@ -438,23 +413,8 @@ def build_memory_kb(language: str) -> int:
     return int(rule["values"][language]) * 1024
 
 
-def sdist_memory_kb(lock: Lock) -> int:
-    builds = source_builds()
-    return builds["c_memory_mb" if lock.compiler is not None else "memory_mb"] * 1024
-
-
-def build_room_kb(language: str, lock: Lock) -> int:
-    return max(build_memory_kb(language), sdist_memory_kb(lock) if lock.sdists else 0)
-
-
 def start_of(language: str, program: Path) -> str | None:
-    """What `program` starts from, refusing a file not in the language's
-    format: a program the cache gave back that is not one is an error of
-    the step."""
-    form = RECIPES[language].format
-    if not form.detect(program):
-        raise PrimitiveError(f"the {language} program is not {form.name}")
-    return form.start(program)
+    return RECIPES[language].format.start(program)
 
 
 def unpack(program: Path, folder: Path, links: Mapping[str, str]) -> None:

@@ -1,6 +1,6 @@
 """The image, run on Docker as an interact step container is: privileged, as
 root, through `userns.py`. The verdict script of `judgekit/interactive@v1` is
-chained to interact by hand, as the forge will chain them.
+chained to interact by hand, as forge chains them.
 """
 
 import json
@@ -226,7 +226,7 @@ def test_interactive_v1_judges_through_both_forms(
     tmp_path: Path, run_image: RunImage
 ) -> None:
     """An entrant that crashed after the judge accepted is a `runtime_error`.
-    A judge that did not finish gives `judge.values_error`, and the forge
+    A judge that did not finish gives `judge.values_error`, and forge
     stops the run there, so the script never reads it."""
     folder = Path(os.environ.get("VERDICT_SCRIPT", SIBLING_VERDICT))
     if not (folder / "verdict.py").is_file():

@@ -1,6 +1,6 @@
 # primitive-exec
 
-The `exec` primitive, `unicon/exec` at the forge. It compiles entrant
+The `exec` primitive, `unicon/exec` in workflows. It compiles entrant
 and organiser code and runs it under limits, each run in an
 [isolate](https://github.com/ioi/isolate) box of its own. It has three
 forms: `one` runs one program, `programs` runs up to 8 programs linked by
@@ -19,7 +19,7 @@ driver's libraries the machine's runner mounts. Before its box, exec fills
 the GPUs' free memory with zeros (`src/exec/gpu.py`), so it reads nothing
 an earlier program left there. A program that asks for none never sees a
 GPU. `gpus` and `gpu_memory` also raise the step's `gpus` and
-`gpu_memory_mb` limits, which the forge asks machines for.
+`gpu_memory_mb` limits, which forge asks machines for.
 
 In the `programs` form, a link `a -> b` is a pipe: `a` writes the file
 `/pipes/to_b` and `b` reads `/pipes/from_a`. A link is never a standard
@@ -30,18 +30,19 @@ left and then the end, and writing fails, as on any pipe.
 exec reports facts, never a verdict. A program's `ended` is `finished`,
 `time_limit`, `memory_limit`, `output_limit` or `crashed`, and exec gives
 its time and memory too; nothing runs on `compile_error`. A step's
-`outcome` is what the forge reads: `finished`, `unfinished` (the `one`
+`outcome` is what forge reads: `finished`, `unfinished` (the `one`
 form's program did not finish) or `compile_error`.
 
 Every program gets an empty, writable outbox, `/box/out`. Its `output` is
 a folder holding `stdout`, what it printed, and every plain file and
 folder it left in its outbox. Links, FIFOs and other special files are
-left out, and so is every name that is not made of ASCII letters, digits,
-`_`, `.` and `-`, or that starts with `.` or `-`: a hidden name, or one
-with a space or a non-ASCII character. What it printed and left may hold
-32 MB and 1000 files and folders in all, shared equally between the
-programs of a `programs` item. Over that it ends `output_limit`, and only
-`stdout` is kept.
+left out. Each program may print and leave 32 MB, and a run's programs may
+leave 1000 files and folders, each an equal share of them. Over that it
+ends `output_limit`, and only the first 1 MB of `stdout` is kept; the same
+goes for one that leaves something forge would refuse as an upload: a name
+with a `:` or a line break in it (`outbox_name_ok` in
+`src/exec/shared.py`), a path over 900 bytes, or two files whose paths
+differ only in case.
 
 A program given a manifest declares values under `values:`, each read
 from the file of its name at the top of its outbox: a `number`, a `text`,
@@ -70,8 +71,8 @@ What is here:
   a step from the job's environment.
 - `src/box-launch.c`: the box launcher every program starts through.
 - `Dockerfile`: the image, `ghcr.io/uniconhq/primitive-exec`.
-- `primitive.yaml`: the declaration the forge reads to check workflows.
-  Forge keeps a copy of it.
+- `primitive.yaml`: the declaration forge reads to check workflows,
+  from a copy of its own.
 - `tests/`: unit tests, and image tests that run the image on Docker.
   `tests/fixtures/jobs/` holds forge's files for the jobs the tests lay
   out, copied from forge's own test fixtures.

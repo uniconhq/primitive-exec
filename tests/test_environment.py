@@ -14,8 +14,9 @@ import signal
 import stat
 import sys
 import tarfile
+import time
 import zipfile
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +26,6 @@ from rattler.exceptions import ExtractError, IoError, LinkError, TransactionErro
 from exec.compile import cache, environment
 from exec.compile.environment import Toolchain
 from exec.shared import PrimitiveError
-from support import declaration
 
 TOOLS = hashlib.sha256(b"tools").hexdigest()
 """The toolchain line the tests' exec has."""
@@ -49,7 +49,7 @@ class Installs:
     installs in a child process, so its prefix is read from what it
     wrote."""
 
-    wheels: list[tuple[Path, list[Path]]] = field(default_factory=list)
+    wheels: list[tuple[Path, Path]] = field(default_factory=list)
     copy: bool = False
 
 
@@ -111,8 +111,8 @@ def setup_environment(
         )
         (target / "CACHEDIR.TAG").write_text("Signature\n")
 
-    def wheels_installed(prefix: Path, wheels: list[Path]) -> None:
-        installs.wheels.append((prefix, wheels))
+    def wheel_installed(prefix: Path, wheel: Path) -> None:
+        installs.wheels.append((prefix, wheel))
         archive = machine / "store" / "uv" / "archive-v0" / ARCHIVE
         if not archive.exists():
             (archive / "example").mkdir(parents=True)
@@ -129,7 +129,7 @@ def setup_environment(
         (prefix / "bin/example").write_text(f"#!{prefix}/bin/python3\nimport example\n")
 
     monkeypatch.setattr(environment, "install_conda", installed)
-    monkeypatch.setattr(environment, "install_wheels", wheels_installed)
+    monkeypatch.setattr(environment, "install_wheel", wheel_installed)
     lock = root / "lock.json"
     built = root / "piece"
     with zipfile.ZipFile(built, "w") as archive:
@@ -139,7 +139,7 @@ def setup_environment(
     lock.write_text(
         json.dumps(
             {
-                "version": 4,
+                "version": 5,
                 "prefix": "/env",
                 "sets": {
                     "task": {
@@ -161,12 +161,9 @@ def setup_environment(
                                         "size": wheel.stat().st_size,
                                     }
                                 ],
-                                "sdists": [],
-                                "build": [],
                                 "maven": [],
                                 "npm": [],
                                 "asked": {},
-                                "compiler": None,
                             }
                         }
                     }
@@ -179,9 +176,7 @@ def setup_environment(
 
 def make_lock() -> environment.Lock:
     """A lock of no packages, for a step that installs none."""
-    return environment.Lock(
-        "a" * 64, "linux-64", {}, [], [], [], [], [], [], [], None, None
-    )
+    return environment.Lock("a" * 64, "linux-64", {}, [], [], [], [], [], None)
 
 
 def store(lock: Path) -> Path:
@@ -236,7 +231,7 @@ def test_a_folder_links_its_files_from_the_store_lists_its_entries_and_is_reused
     assert stored.read_bytes() == wheel.read_bytes()
     assert not stat.S_IMODE(stored.stat().st_mode) & 0o222
     assert [path.name for path in stored.parent.iterdir()] == [WHEEL]
-    assert [wheels for _, wheels in installs.wheels] == [[stored]]
+    assert [wheel for _, wheel in installs.wheels] == [stored]
     wheel.unlink()
     assert assembled(root, lock, "ipynb") == folder
     assert len(installs.wheels) == 1
@@ -369,40 +364,25 @@ def test_a_stored_wheel_that_is_not_the_wheel_its_name_says_is_copied_again(
     assert [path.name for path in stored.parent.parent.iterdir()] == [digest]
 
 
-@pytest.mark.parametrize("left", [[], ["a.whl", "b.whl"]])
-def test_a_built_wheels_entry_without_exactly_one_wheel_is_built_again(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, left: list[str]
+def test_what_a_power_cut_left_half_written_is_unpacked_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An environment made from an entry with no wheel would lack the package,
-    and nothing would say so."""
-    from exec.compile import sdist
+    """An environment names its store entries once they are on the disk, so
+    after a power cut an entry no environment names is not trusted."""
+    root, lock, _, _ = setup_environment(tmp_path, monkeypatch)
 
-    monkeypatch.setattr(cache, "CACHE", tmp_path / "cache")
-    source = tmp_path / "source"
-    source.write_bytes(b"source")
-    digest = hashlib.sha256(b"source").hexdigest()
-    piece = {"sha256": digest, "file_name": "a-1.tar.gz", "size": 6}
-    lock = replace(make_lock(), pieces={digest: source.as_uri()}, sdists=[piece])
-    built = tmp_path / "a-1-py3-none-any.whl"
-    built.write_bytes(b"wheel")
-    builds: list[Path] = []
+    def power_cut() -> None:
+        raise KeyboardInterrupt
 
-    def build_wheel(source: Path, *_: object) -> Path:
-        builds.append(source)
-        return built
-
-    monkeypatch.setattr(sdist, "build_wheel", build_wheel)
-
-    def wheels() -> list[Path]:
-        return sdist.built_wheels(tmp_path, lock, tmp_path, TOOLS)
-
-    (wheel,) = wheels()
-    assert wheels() == [wheel] and len(builds) == 1
-    wheel.unlink()
-    for name in left:
-        (wheel.parent / name).touch()
-    assert wheels() == [wheel] and len(builds) == 2
-    assert wheel.read_bytes() == b"wheel"
+    with monkeypatch.context() as cut, pytest.raises(KeyboardInterrupt):
+        cut.setattr(os, "sync", power_cut)
+        assembled(root, lock, "python")
+    file = cache.CACHE / "store" / "conda" / PACKAGE / "bin/python3"
+    assert file.exists() and not list((cache.CACHE / "envs").glob("*/ready.json"))
+    file.write_text("")
+    monkeypatch.setattr(cache, "machine_started", lambda: time.time() + 1)
+    folder = assembled(root, lock, "python")
+    assert (folder / "bin/python3").read_text() == "python"
 
 
 def test_two_packages_installing_one_file_are_refused(
@@ -412,20 +392,92 @@ def test_two_packages_installing_one_file_are_refused(
     record still claim it, so a lock where two packages, a wheel and a
     conda package here, install the same file is refused, naming it."""
     root, lock, _, _ = setup_environment(tmp_path, monkeypatch)
-    install = environment.install_wheels
+    install = environment.install_wheel
 
-    def clashing(prefix: Path, wheels: list[Path]) -> None:
-        install(prefix, wheels)
+    def clashing(prefix: Path, wheel: Path) -> None:
+        install(prefix, wheel)
         dist = prefix / SITE / "example-1.0.dist-info"
         with (dist / "RECORD").open("a") as record:
             record.write("../../../bin/python3,,\n")
 
-    monkeypatch.setattr(environment, "install_wheels", clashing)
+    monkeypatch.setattr(environment, "install_wheel", clashing)
     with pytest.raises(
         PrimitiveError,
         match=f"{PACKAGE} and example-1.0.dist-info, install the same file bin/python3",
     ):
         assembled(root, lock, "python")
+
+
+def test_two_wheels_may_install_one_file_as_with_pip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Some projects ship a stray file, such as `docs/conf.py`, at the top of
+    their wheel."""
+    root, lock, _, _ = setup_environment(tmp_path, monkeypatch)
+    install = environment.install_wheel
+
+    def sharing(prefix: Path, wheel: Path) -> None:
+        install(prefix, wheel)
+        other = prefix / SITE / "other-1.0.dist-info"
+        other.mkdir()
+        (other / "INSTALLER").write_text("uv")
+        (other / "RECORD").write_text("example/__init__.py,,\n")
+
+    monkeypatch.setattr(environment, "install_wheel", sharing)
+    assert (assembled(root, lock, "python") / SITE / "example/__init__.py").is_file()
+
+
+def test_a_record_a_wheel_carries_for_what_it_bundles_is_uvs_own_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """uv copies every file named RECORD, as those of the packages setuptools
+    bundles, and links the rest."""
+    root, lock, _, _ = setup_environment(tmp_path, monkeypatch)
+    install = environment.install_wheel
+    bundled = f"{SITE}/example/_vendor/six-1.0.dist-info/RECORD"
+
+    def bundling(prefix: Path, wheel: Path) -> None:
+        install(prefix, wheel)
+        (prefix / bundled).parent.mkdir(parents=True)
+        (prefix / bundled).write_text("six.py,,\n")
+        with (prefix / SITE / "example-1.0.dist-info/RECORD").open("a") as record:
+            record.write("example/_vendor/six-1.0.dist-info/RECORD,,\n")
+
+    monkeypatch.setattr(environment, "install_wheel", bundling)
+    assert (assembled(root, lock, "python") / bundled).is_file()
+
+
+def test_a_wheels_record_may_quote_a_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """RECORD is CSV, so a name with a comma in it is quoted. uv writes what
+    is in `bin/`, and a file of a name exec misread would be refused as one
+    that is not the store's."""
+    root, lock, _, _ = setup_environment(tmp_path, monkeypatch)
+    install = environment.install_wheel
+
+    def quoting(prefix: Path, wheel: Path) -> None:
+        install(prefix, wheel)
+        (prefix / "bin/one,two").write_text("#!/env/bin/python3\n")
+        with (prefix / SITE / "example-1.0.dist-info/RECORD").open("a") as record:
+            record.write('"../../../bin/one,two",,\n')
+
+    monkeypatch.setattr(environment, "install_wheel", quoting)
+    assert (assembled(root, lock, "python") / "bin/one,two").is_file()
+
+
+def test_a_conda_package_may_leave_out_which_tool_installed_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, lock, _, _ = setup_environment(tmp_path, monkeypatch)
+    install = environment.install_wheel
+
+    def beside(prefix: Path, wheel: Path) -> None:
+        install(prefix, wheel)
+        (prefix / SITE / "pycairo-1.29.2.dist-info").mkdir()
+
+    monkeypatch.setattr(environment, "install_wheel", beside)
+    assert assembled(root, lock, "python").is_dir()
 
 
 def test_a_file_copied_rather_than_linked_fails_the_assembly_by_name(
@@ -537,13 +589,13 @@ def test_an_installed_link_out_of_the_folder_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root, lock, _, _ = setup_environment(tmp_path, monkeypatch)
-    install = environment.install_wheels
+    install = environment.install_wheel
 
-    def escaping(prefix: Path, wheels: list[Path]) -> None:
-        install(prefix, wheels)
+    def escaping(prefix: Path, wheel: Path) -> None:
+        install(prefix, wheel)
         (prefix / SITE / "escape").symlink_to(tmp_path)
 
-    monkeypatch.setattr(environment, "install_wheels", escaping)
+    monkeypatch.setattr(environment, "install_wheel", escaping)
     with pytest.raises(PrimitiveError, match="links outside its environment"):
         assembled(root, lock, "python")
 
@@ -611,7 +663,7 @@ def test_a_wrong_or_missing_piece_is_a_primitive_fault(
 @pytest.mark.parametrize(
     "spoil",
     [
-        lambda lock: lock.update(version=2),
+        lambda lock: lock.update(version=4),
         lambda lock: lock.update(prefix="/usr"),
         lambda lock: held(lock)["python"].update(fingerprint=7),
         lambda lock: held(lock)["python"].update(conda={}),
@@ -625,12 +677,8 @@ def test_a_wrong_or_missing_piece_is_a_primitive_fault(
         lambda lock: held(lock)["python"].update(asked=[]),
         lambda lock: held(lock)["python"].update(asked={"conda": [1]}),
         lambda lock: held(lock)["python"].update(asked={"edition": "2024"}),
-        lambda lock: held(lock)["python"].pop("sdists"),
-        lambda lock: held(lock)["python"].pop("build"),
         lambda lock: held(lock)["python"].pop("npm"),
         lambda lock: held(lock)["python"].pop("asked"),
-        lambda lock: held(lock)["python"].pop("compiler"),
-        lambda lock: held(lock)["python"].update(compiler=16),
         lambda lock: lock.update(sets=[]),
     ],
 )
@@ -657,34 +705,6 @@ def test_a_rust_lock_names_its_edition(
     held(document)["rust"]["asked"] = {"edition": "2021"}
     lock.write_text(json.dumps(document))
     assert environment.read_lock(locked(lock), "rust").edition == "2021"
-
-
-def test_a_lock_with_a_c_compiler_builds_its_sources_in_the_c_build_box(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A source of a lock with a C compiler builds in the declared
-    `c_memory_mb`, and the step must hold that box; with none, in the
-    declared `memory_mb`, which a notebook's step holds too."""
-    from exec.compile.recipes import build_memory_kb, build_room_kb, sdist_memory_kb
-
-    builds = declaration()["source_builds"]
-    c_build_kb, build_kb = builds["c_memory_mb"] * 1024, builds["memory_mb"] * 1024
-
-    _, lock, _, _ = setup_environment(tmp_path, monkeypatch)
-    document = json.loads(lock.read_text())
-    sdist = {"sha256": "d" * 64, "file_name": "a-1.tar.gz", "size": 1}
-    sdist |= {"name": "a", "version": "1"}
-    held(document)["python"] |= {"sdists": [sdist], "compiler": "gcc 16.2.0"}
-    lock.write_text(json.dumps(document))
-    compiled = environment.read_lock(locked(lock), "python")
-    assert compiled.compiler == "gcc 16.2.0"
-    assert sdist_memory_kb(compiled) == c_build_kb
-    assert build_room_kb("python", compiled) == c_build_kb
-    assert build_room_kb("ipynb", compiled) == c_build_kb
-    plain = replace(compiled, compiler=None)
-    assert sdist_memory_kb(plain) == build_kb
-    assert build_room_kb("ipynb", plain) == build_kb > build_memory_kb("ipynb")
-    assert build_room_kb("ipynb", replace(plain, sdists=[])) == build_memory_kb("ipynb")
 
 
 def test_a_set_that_locks_nothing_for_this_machine_is_a_named_step_fault(
@@ -806,13 +826,15 @@ def test_a_cached_compile_assembles_the_toolchain_only_for_a_box_that_needs_it(
     lock.write_text(json.dumps(document))
     if content == b"python":
         with zipfile.ZipFile(tmp_path / "program", "w") as archive:
-            archive.writestr("__main__.py", "pass\n")
+            archive.comment = b"main.py"
+            archive.writestr("main.py", "pass\n")
         content = (tmp_path / "program").read_bytes()
     monkeypatch.setattr(programs, "box_users", lambda: [60000])
     monkeypatch.setattr(programs, "step_memory_kb", lambda: 1024 * 1024)
     monkeypatch.setattr(programs, "check_room", lambda *_: None)
     monkeypatch.setattr(programs, "set_up_step", lambda *_: None)
     monkeypatch.setattr(programs, "check_memory", lambda *_: None)
+    monkeypatch.setattr(programs, "read_ahead", lambda *_: None)
     folders: list[Path] = []
 
     def from_the_cache(

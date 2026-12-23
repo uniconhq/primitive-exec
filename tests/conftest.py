@@ -273,6 +273,15 @@ def exec_reads_this_checkouts_declaration(monkeypatch: pytest.MonkeyPatch) -> No
 
 
 @pytest.fixture(autouse=True)
+def a_child_is_held_to_no_memory_off_linux(monkeypatch: pytest.MonkeyPatch) -> None:
+    """macOS refuses the limit `apart` sets."""
+    if sys.platform != "linux":
+        from exec.compile import apart
+
+        monkeypatch.setattr(apart.resource, "setrlimit", lambda *_: None)
+
+
+@pytest.fixture(autouse=True)
 def compiled_programs_are_private_to_a_test() -> None:
     if os.environ.get("UNICON_TESTS_IN_BOXES") == "1":
         from exec.compile import cache

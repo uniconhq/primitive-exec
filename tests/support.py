@@ -187,7 +187,7 @@ def attach(work: Path, runs: list[tuple[str, dict[str, Any]]]) -> None:
         json.loads(template.read_bytes())
         if template.is_file()
         else {
-            "version": 4,
+            "version": 5,
             "prefix": "/env",
             "sets": {"task": {PLATFORMS[platform.machine().lower()]: {}}},
         }
@@ -211,7 +211,7 @@ def store_of(work: Path) -> Path:
 def write_lock(work: Path, platform: str, languages: dict[str, Any]) -> Pointer:
     """Write the task's lock of `languages` for `platform` as its set
     `task`, and return the environment input naming it."""
-    lock = {"version": 4, "prefix": "/env", "sets": {"task": {platform: languages}}}
+    lock = {"version": 5, "prefix": "/env", "sets": {"task": {platform: languages}}}
     (work / TASK).mkdir(parents=True, exist_ok=True)
     (work / TASK / "lock.json").write_text(json.dumps(lock))
     return Pointer({"task": "lock.json", "set": "task"})
@@ -652,15 +652,14 @@ elif case in ("file-memory", "unlinked-memory", "memfd-memory"):
     time.sleep(0.5)
     print("held", (len(block) + 48 * len(chunk)) // 1024 // 1024)
 elif case == "pipe-memory":
-    import fcntl
     block = b"x" * (24 * 1024 * 1024)
     pipes = []
-    for _ in range(48):
+    for _ in range(48 * 16):
         read_end, write_end = os.pipe()
-        fcntl.fcntl(write_end, fcntl.F_SETPIPE_SZ, 1024 * 1024)
         os.set_blocking(write_end, False)
-        os.write(write_end, b"y" * (1024 * 1024))
-        pipes.append((read_end, write_end))
+        os.write(write_end, b"y" * (64 * 1024))
+        os.close(read_end)
+        pipes.append(write_end)
     time.sleep(0.5)
     print("held", (len(block) + 48 * 1024 * 1024) // 1024 // 1024)
 elif case == "socket-memory":
@@ -797,6 +796,34 @@ elif case == "notify":
     ):
         made = getattr(libc, name)(*args)
         print(name, "made" if made >= 0 else errno.errorcode[ctypes.get_errno()])
+elif case == "shared-pages":
+    import ctypes, errno, platform
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    numbers = {
+        "fadvise64": (221, 223),
+        "cachestat": (451, 451),
+        "preadv2": (327, 286),
+        "io_setup": (206, 0),
+        "openat2": (437, 437),
+        "mbind": (237, 235),
+        "move_pages": (279, 239),
+        "migrate_pages": (256, 238),
+    }
+    for name, (x86_64, aarch64) in numbers.items():
+        number = x86_64 if platform.machine() == "x86_64" else aarch64
+        made = libc.syscall(number, *[ctypes.c_long(0)] * 6)
+        print(name, "made" if made >= 0 else errno.errorcode[ctypes.get_errno()])
+elif case == "leave-marks":
+    import mmap
+
+    for path in given.read().split():
+        if not os.path.exists(path):
+            continue
+        with open(path, "rb") as stream:
+            mapped = mmap.mmap(stream.fileno(), 0, prot=mmap.PROT_READ)
+        mapped.madvise(mmap.MADV_RANDOM)
+        print("read", sum(mapped[at] >= 0 for at in range(0, len(mapped), 1 << 16)))
 elif case == "filter":
     import ctypes, errno, platform
 
@@ -1000,6 +1027,12 @@ elif case == "outbox-files":
         os.mkdir(f"/box/out/d{number}")
     for number in range(files):
         open(f"/box/out/f{number}", "w").close()
+    print("made them")
+elif case == "outbox-deep":
+    os.chdir("/box/out")
+    for number in range(int(given.readline())):
+        os.mkdir("d" * 250)
+        os.chdir("d" * 250)
     print("made them")
 elif case == "outbox-where":
     print("outbox", os.listdir("/box/out"), os.access("/box/out", os.W_OK))
@@ -1536,12 +1569,37 @@ elif case == "streams":
     ]
     note(json.dumps(found))
 elif case == "pipe-ways":
-    found = [
-        attempt(lambda: open("/pipes/to_b").close()),
-        attempt(lambda: open("/pipes/from_b", "w").close()),
-        attempt(lambda: os.chmod("/pipes/from_b", 0o666)),
-    ]
-    note(f"{found}")
+    import ctypes
+    import fcntl
+    import platform
+
+    def shrink(end):
+        # The kernel reads only the low 32 bits of the command.
+        libc = ctypes.CDLL(None, use_errno=True)
+        number = {"x86_64": 72, "aarch64": 25}[platform.machine()]
+        command = ctypes.c_ulong(fcntl.F_SETPIPE_SZ | 1 << 32)
+        if libc.syscall(number, end.fileno(), command, 4096) < 0:
+            raise OSError(ctypes.get_errno(), "")
+
+    writing, reading = open("/pipes/to_b", "wb", 0), open("/pipes/from_b", "rb", 0)
+    writing.write(b"x")
+    found = {
+        "to": [
+            attempt(lambda: open("/pipes/to_b", "rb").close()),
+            attempt(lambda: os.chmod("/pipes/to_b", 0)),
+            attempt(lambda: os.chown("/pipes/to_b", -1, os.getgid())),
+            attempt(lambda: fcntl.fcntl(writing, fcntl.F_SETPIPE_SZ, 4096)),
+            attempt(lambda: shrink(writing)),
+        ],
+        "from": [
+            attempt(lambda: open("/pipes/from_b", "wb").close()),
+            attempt(lambda: os.chmod("/pipes/from_b", 0)),
+            attempt(lambda: os.chown("/pipes/from_b", -1, os.getgid())),
+            attempt(lambda: fcntl.fcntl(reading, fcntl.F_SETPIPE_SZ, 4096)),
+            attempt(lambda: shrink(reading)),
+        ],
+    }
+    note(json.dumps(found))
 elif case == "swap-outbox":
     os.rename("/box/out", "/box/out-gone")
     os.symlink(words[0], "/box/out")

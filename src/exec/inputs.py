@@ -15,7 +15,7 @@ from exec.compile.recipes import LANGUAGES
 from exec.shared import FILE_NAME, PrimitiveError, form
 
 RUN_ID = re.compile(r"[A-Za-z0-9_-]+")
-"""A run's id, which only the forge knows the meaning of. An item's output
+"""A run's id, which only forge knows the meaning of. An item's output
 goes under its place in the batch, not its id."""
 ALONE_RUN = "alone"
 """The run a step done once, not per run, is read as."""
@@ -45,7 +45,7 @@ def own_names(several: bool) -> frozenset[str]:
 @dataclass(frozen=True)
 class Declared:
     """One value a manifest declares; bounds are inclusive. Which way is
-    better and each word's colour are the forge's to check and carry, not
+    better and each word's colour are forge's to check and carry, not
     exec's.
     """
 
@@ -142,7 +142,7 @@ def read_item(run: str, number: int, ports: dict[str, Any]) -> Item:
     if len(run) > 255 or not RUN_ID.fullmatch(run):
         raise PrimitiveError(f"the batch item run {run!r} is not a run id")
     if "programs" not in ports and set(ports) <= BUILD_INPUTS:
-        source = read_source(ports, f"run {run}", alone=True)
+        source = read_source(ports, f"run {run}")
         return Item(run=run, number=number, programs=(), form="build", source=source)
     if "programs" not in ports:
         program = read_program("program", ports, f"run {run}", several=False)
@@ -212,17 +212,14 @@ def seconds(inputs: dict[str, Any], name: str, what: str) -> float | None:
     return value
 
 
-def read_source(inputs: dict[str, Any], what: str, alone: bool = False) -> Source:
-    """The build form, `alone`, may give no `program`, and then only makes
-    the language's packages ready."""
-    program = inputs["program"] if "program" in inputs or not alone else []
+def read_source(inputs: dict[str, Any], what: str) -> Source:
     language = inputs.get("language")
     if language not in LANGUAGES:
         raise PrimitiveError(
             f"the input named language of {what} is not one of {', '.join(LANGUAGES)}"
         )
     entry = inputs.get("entry", "").strip() or None
-    return Source(tuple(program), str(language), entry, inputs["environment"])
+    return Source(tuple(inputs["program"]), str(language), entry, inputs["environment"])
 
 
 class Core(yaml.SafeLoader):
@@ -264,7 +261,7 @@ Core.add_constructor("tag:yaml.org,2002:float", Core.construct_core_float)
 
 
 def read_manifest(path: Path, what: str, own: frozenset[str]) -> dict[str, Declared]:
-    """Read a manifest, the values a program declares. The forge checks it
+    """Read a manifest, the values a program declares. Forge checks it
     at the save; exec checks again what it relies on.
     """
     try:

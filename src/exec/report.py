@@ -13,7 +13,7 @@ from stat import S_ISDIR, S_ISREG
 
 from exec.box import Run
 from exec.inputs import Declared
-from exec.shared import outbox_name_ok
+from exec.shared import KEPT_OVER_LIMIT, OUTBOX_PATH, OUTPUT_LIMIT, outbox_name_ok
 
 STDOUT = "stdout"
 """The file in a program's copied outbox that holds what it printed."""
@@ -139,7 +139,7 @@ def read_capped(descriptor: int, limit: int) -> bytes:
 
 
 def value_text(name: str, content: bytes) -> str:
-    """No text the forge keeps may hold a NUL. Trailing newlines are left
+    """No text forge keeps may hold a NUL. Trailing newlines are left
     off, as `echo` and `print` add one."""
     try:
         text = content.decode("utf-8")
@@ -184,6 +184,19 @@ def shown_bytes(content: bytes) -> str:
     return repr(text + "...") if len(content) > 24 else repr(text)
 
 
+def gather(outbox: Path, target: Path, over: bool, files: int) -> bool:
+    """Put what a run left in `outbox` in `target`, beside what it printed,
+    and say whether it kept to its output limit, which printing alone may
+    have passed (`over`). Of a run that did not, only the start of what it
+    printed is kept."""
+    stdout = target / STDOUT
+    printed = stdout.stat().st_size
+    if not over and copy_outbox(outbox, target, OUTPUT_LIMIT - printed, files):
+        return True
+    os.truncate(stdout, min(printed, KEPT_OVER_LIMIT))
+    return False
+
+
 def copy_outbox(outbox: Path, target: Path, room: int, files: int) -> bool:
     """Copy into `target` every plain file and folder the program left in
     `outbox`, and say whether it fit. What does not fit is not copied at
@@ -208,9 +221,11 @@ def copy_outbox(outbox: Path, target: Path, room: int, files: int) -> bool:
 
 
 def copied_whole(top: int, target: Path, room: int, files: int) -> bool:
-    """Copy the folder open at `top` until something does not fit."""
+    """Copy the folder open at `top` until something does not fit. Two files
+    whose paths differ only in case do not: forge takes them for one."""
     pending = [(top, target)]
     entries = 0
+    taken = {STDOUT}
     fits = True
     try:
         while pending and fits:
@@ -221,9 +236,13 @@ def copied_whole(top: int, target: Path, room: int, files: int) -> bool:
                     if S_ISREG(found.st_mode):
                         room -= found.st_size
                     fits = entries <= files and room >= 0 and outbox_name_ok(name)
+                    path = str((into / name).relative_to(target))
+                    fits = fits and len(os.fsencode(path)) <= OUTBOX_PATH
+                    fits = fits and path.casefold() not in taken
                     if not fits:
                         break
                     if S_ISREG(found.st_mode):
+                        taken.add(path.casefold())
                         copy_file(directory, name, into / name)
                     else:
                         (into / name).mkdir()

@@ -107,7 +107,7 @@ def work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     sets = {"task": nothing, OWN_SET: nothing}
     write(
         "step/in/task/lock.json",
-        json.dumps({"version": 4, "prefix": "/env", "sets": sets}),
+        json.dumps({"version": 5, "prefix": "/env", "sets": sets}),
     )
     write("step/in/task/1.in", "1 1\n")
     write("step/in/task/1.ans", "2\n")
@@ -592,9 +592,7 @@ def test_the_environment_names_its_set_of_the_tasks_lock_and_its_store(
     SHA-256 at the job's Forgejo, as a large file of the platform's public
     package store; none of another set's or another machine's."""
     here = PLATFORMS[platform.machine().lower()]
-    conda, wheel, jar, npm, other, sdist, tool = (
-        character * 64 for character in "abcdefg"
-    )
+    conda, wheel, jar, npm, other = (character * 64 for character in "abcde")
 
     def piece(digest: str) -> dict[str, Any]:
         named = {"file_name": "x", "name": "x", "version": "1", "record": {}}
@@ -604,17 +602,13 @@ def test_the_environment_names_its_set_of_the_tasks_lock_and_its_store(
         "fingerprint": "f" * 64,
         "conda": [piece(conda)],
         "pypi": [piece(wheel)],
-        "sdists": [piece(sdist)],
-        "build": [piece(tool)],
         "maven": [],
         "npm": [],
         "asked": {},
-        "compiler": None,
     }
-    java = python | {"pypi": [], "sdists": [], "build": []}
-    java |= {"maven": [piece(jar)], "npm": [piece(npm)]}
+    java = python | {"pypi": [], "maven": [piece(jar)], "npm": [piece(npm)]}
     lock = {
-        "version": 4,
+        "version": 5,
         "prefix": "/env",
         "sets": {
             "task": {
@@ -634,7 +628,7 @@ def test_the_environment_names_its_set_of_the_tasks_lock_and_its_store(
     path = Path("step/in/task/lock.json").absolute()
     assert environment == LockedSet(path, "task", store)
     assert read_lock(environment, "python").pieces == {
-        each: f"{store}/{each}" for each in (conda, wheel, sdist, tool)
+        each: f"{store}/{each}" for each in (conda, wheel)
     }
     assert read_lock(environment, "java").pieces == {
         each: f"{store}/{each}" for each in (conda, jar, npm)
@@ -644,7 +638,7 @@ def test_the_environment_names_its_set_of_the_tasks_lock_and_its_store(
 def test_a_set_the_lock_does_not_hold_is_refused_when_read(
     work: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    lock = {"version": 4, "prefix": "/env", "sets": {"workflow": {}}}
+    lock = {"version": 5, "prefix": "/env", "sets": {"workflow": {}}}
     write("step/in/task/lock.json", json.dumps(lock))
 
     found = prepared(monkeypatch, "solution", GRADE)

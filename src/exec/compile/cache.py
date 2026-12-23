@@ -87,7 +87,7 @@ def exclusive() -> Iterator[None]:
             fcntl.flock(lock, fcntl.LOCK_EX)
         # Should exec die, the lock lasts until its child that writes to the
         # store ends too: the conda installer, a fork, keeps it as it is, and
-        # uv inherits it (`install_wheels`).
+        # uv inherits it (`install_wheel`).
         os.set_inheritable(lock, True)
         for left in unfinished():
             discard(left)
@@ -188,6 +188,28 @@ def make_room(limit: int) -> None:
                 forget_unpacked(path.name)
             remove(path)
             used -= sizes[path]
+
+
+def drop_unsure() -> None:
+    """Remove each store entry that may never have reached the disk whole, so
+    it is fetched and unpacked again: one from before the machine started
+    that no environment lists. An environment lists its entries only once
+    they are on the disk, and a step that died can have left the rest."""
+    listed = {entry for folder in finished("envs") for entry in linked_entries(folder)}
+    unsure = [
+        entry
+        for entry in finished(*STORE)
+        if entry not in listed and entry.stat().st_ctime < machine_started()
+    ]
+    if unsure:
+        # uv fails on a pointer that is not whole, and makes each again.
+        discard(CACHE / UV_POINTERS)
+    for entry in unsure:
+        remove(entry)
+
+
+def machine_started() -> float:
+    return time.time() - time.monotonic()
 
 
 def cap() -> int:
@@ -412,15 +434,12 @@ def stored_wheels(
             raise PrimitiveError("the environment names an unsafe wheel piece")
         entry = CACHE / "store" / "wheels" / digest
         if not holds(entry / name, wheel):
-            store_wheel(fetch(links, wheel, fetched), entry, name)
+            source = fetch(links, wheel, fetched)
+            with making(entry) as folder:
+                shutil.copyfile(source, folder / name)
+                (folder / name).chmod(0o444)
         stored.append(entry / name)
     return stored
-
-
-def store_wheel(wheel: Path, entry: Path, name: str) -> None:
-    with making(entry) as folder:
-        shutil.copyfile(wheel, folder / name)
-        (folder / name).chmod(0o444)
 
 
 def stored_file(

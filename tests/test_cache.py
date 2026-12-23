@@ -291,7 +291,7 @@ def test_a_cached_compile_that_is_not_whole_and_cannot_be_removed_is_a_miss(
 @pytest.mark.parametrize(
     "install",
     [
-        "environment.install_wheels(root, [])",
+        "environment.install_wheel(root, root)",
         "environment.install_apart(root, SimpleNamespace(pieces={}, conda=[],"
         " platform=''))",
     ],
@@ -443,6 +443,31 @@ def test_a_freed_uv_entry_takes_the_pointers_that_name_it(root: Path) -> None:
     cache.make_room(50)
     assert not (store / "uv/archive-v0/Freed01").exists()
     assert [path.name for path in pointers.rglob("*.rev")] == ["other.rev"]
+
+
+@pytest.mark.parametrize("since_the_start", [True, False])
+def test_an_entry_from_before_the_machine_started_goes_unless_an_environment_lists_it(
+    root: Path, monkeypatch: pytest.MonkeyPatch, since_the_start: bool
+) -> None:
+    """The machine may have lost power before the entry was on its disk,
+    where an environment lists only what is. One left by a step that died
+    since is whole."""
+    an_entry(root, "listed")
+    an_environment(root, "a", age=0, entries=("listed",))
+    an_entry(root, "left")
+    pointer = root / "store/uv/wheels-v7/url/f1d6/numpy.rev"
+    pointer.parent.mkdir(parents=True)
+    pointer.write_bytes(b"")
+    started = time.time() + (-3600 if since_the_start else 3600)
+    monkeypatch.setattr(cache, "machine_started", lambda: started)
+    cache.drop_unsure()
+    left = ["left", "listed"] if since_the_start else ["listed"]
+    assert names(root / "store/conda") == left
+    assert pointer.exists() == since_the_start
+
+
+def test_the_machine_started_before_now(root: Path) -> None:
+    assert an_entry(root, "new").stat().st_ctime > cache.machine_started()
 
 
 def test_what_uv_left_unpacking_is_deleted_and_its_own_files_stay(root: Path) -> None:
