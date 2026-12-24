@@ -154,6 +154,9 @@ def test_two_steps_at_once_take_turns(start_step: StartStep) -> None:
     first = start_step("say('first in'); sys.stdin.readline(); say('first out')")
     assert heard(first) == "first in"
     second = start_step("say('second in')")
+    assert second.stderr is not None
+    said = second.stderr.readline()
+    assert said == "exec: waiting for another step on this machine to end\n"
     with pytest.raises(subprocess.TimeoutExpired):
         second.wait(timeout=1)
     assert first.stdin is not None
@@ -164,7 +167,7 @@ def test_two_steps_at_once_take_turns(start_step: StartStep) -> None:
     _, said = first.communicate(timeout=20)
     assert said == ""
     _, said = second.communicate(timeout=20)
-    assert said == "exec: waiting for another step on this machine to end\n"
+    assert said == ""
 
 
 def test_what_a_killed_step_left_unfinished_is_deleted_by_the_next(

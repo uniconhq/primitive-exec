@@ -63,6 +63,13 @@ def run(
     )
 
 
+def mounts_its_own_proc(image: str, flags: list[str]) -> bool:
+    """Whether this computer lets a container have a /proc of its own over the
+    one Docker masks, as Docker Desktop on Windows does."""
+    command = ("unshare", "--user", "--map-root-user", "--mount", "--pid", "--fork")
+    return run(image, *command, "--mount-proc", "true", flags=flags).returncode == 0
+
+
 def test_the_self_test_makes_a_box(image: str) -> None:
     command = ("box-namespace", "exec", "--self-test")
     done = run(image, *command, flags=UNPRIVILEGED_FLAGS)
@@ -89,6 +96,8 @@ def test_the_self_test_makes_a_box(image: str) -> None:
 def test_a_container_without_its_options_says_why_no_sandbox_starts(
     image: str, flags: list[str], why: str
 ) -> None:
+    if "systempaths" in why and mounts_its_own_proc(image, flags):
+        pytest.skip("this computer gives a box its /proc without the option")
     done = run(image, "box-namespace", "exec", "--self-test", flags=flags)
     assert done.returncode == 1
     assert done.stderr == f"The sandbox cannot start: {why}.\n"

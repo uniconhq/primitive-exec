@@ -425,6 +425,8 @@ def isolate_command(number: int, meta: Path, command: Command) -> list[str]:
         f"--wall-time={limits.wall}",
         f"--cg-mem={limits.memory_kb}",
         f"--stack={limits.memory_kb}",
+        # `LAUNCHER` lowers it to the 1 byte that turns core files off.
+        "--core=1",
         f"--processes={limits.processes}",
         *([f"--fsize={limits.file_kb}"] if limits.file_kb is not None else []),
         f"--dir=tmp={box / 'tmp'}:rw",

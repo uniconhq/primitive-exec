@@ -32,6 +32,7 @@ from exec.compile.build import Built
 from exec.compile.environment import LockedSet, Toolchain
 from support import (
     BOX_USERS,
+    CACHE_CAP_BYTES,
     PROGRAM,
     SCORE,
     STEP_MEMORY_MB,
@@ -42,6 +43,7 @@ from support import (
     batch_ports,
     by_run,
     declaration,
+    filters_with,
     outbox_of,
     peek_input,
     peeked,
@@ -51,7 +53,7 @@ from support import (
     stepped,
     write_step,
 )
-from toolchains import folder_for
+from toolchains import FIXTURE, folder_for
 
 IN_BOXES = os.environ.get("UNICON_TESTS_IN_BOXES") == "1"
 """Set in the test container, where a test that runs programs must run:
@@ -473,6 +475,9 @@ def test_on_root_docker_nothing_runs(
     uid_map = tmp_path / "uid_map"
     uid_map.write_text("0 0 4294967295\n")
     monkeypatch.setattr(box, "UID_MAP", uid_map)
+    monkeypatch.setenv("UNICON_TEST_LOCK", str(FIXTURE))
+    monkeypatch.setattr(cache, "CACHE", tmp_path)
+    monkeypatch.setenv(cache.CAP_VARIABLE, CACHE_CAP_BYTES)
     monkeypatch.setenv(box.BOX_USERS_VARIABLE, BOX_USERS)
     monkeypatch.setenv(box.STEP_MEMORY_VARIABLE, STEP_MEMORY_MB)
 
@@ -1254,9 +1259,21 @@ def test_a_run_cannot_take_the_launchers_filter_off(run: Any, tmp_path: Path) ->
         "child inotify_init1 ENOSYS",
         "NoNewPrivs 1",
         "Seccomp 2",
-        "Seccomp_filters 3",
+        f"Seccomp_filters {filters_with(3)}",
         "CapPrm 0000000000000000",
         "CapEff 0000000000000000",
+    ]
+
+
+def test_a_run_that_crashes_leaves_no_core_file(run: Any, tmp_path: Path) -> None:
+    """A limit of 1 byte is the only one the kernel holds to where the machine
+    hands core files to a program, which a crash would wait for. A run
+    cannot set 0, which would turn them on there."""
+    outputs = by_run(run([("main-1", "core-limit\n")]))
+    assert printed(tmp_path / "work", outputs["main-1"]).splitlines() == [
+        "setrlimit EPERM",
+        "prlimit64 EPERM",
+        "1 1",
     ]
 
 

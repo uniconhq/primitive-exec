@@ -8,6 +8,7 @@ import json
 import math
 import os
 import platform
+import re
 import textwrap
 import zipfile
 from collections.abc import Callable, Mapping
@@ -112,6 +113,16 @@ def env_of(work: Path) -> dict[str, str]:
     under it."""
     env: dict[str, str] = json.loads((work / ENV).read_text())
     return env | {"GITHUB_SERVER_URL": f"file://{work}/server"}
+
+
+def filters_with(more: int) -> str:
+    """How many seccomp filters a process has with `more` beside the
+    container's own: Docker Desktop gives even a privileged container one."""
+    found = re.search(
+        r"^Seccomp_filters:\s*(\d+)$", Path("/proc/self/status").read_text(), re.M
+    )
+    assert found
+    return str(int(found[1]) + more)
 
 
 def stepped(work: Path) -> int:
@@ -734,6 +745,20 @@ elif case == "find-sysv":
     kind = given.readline().strip()
     with open("/proc/sysvipc/" + kind) as table:
         print("found", kind, len(table.read().splitlines()) - 1)
+elif case == "core-limit":
+    import ctypes, errno, platform, resource
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    x86 = platform.machine() == "x86_64"
+    core, none = resource.RLIMIT_CORE, (ctypes.c_uint64 * 2)(0, 0)
+    calls = {
+        "setrlimit": (160 if x86 else 164, core, none),
+        "prlimit64": (302 if x86 else 261, 0, core, none, None),
+    }
+    for name, call in calls.items():
+        done = libc.syscall(*call)
+        print(name, "made" if done >= 0 else errno.errorcode[ctypes.get_errno()])
+    print(*resource.getrlimit(core))
 elif case == "mark":
     os.setxattr(sys.argv[0], "user.leak", b"hidden input")
     os.utime(sys.argv[0], (1000000000, 1000000000))

@@ -23,9 +23,11 @@ from typing import Any
 import pytest
 
 from exec import box, inputs, programs, report, shared
+from exec.compile import cache
 from exec.compile.environment import LockedSet
 from support import (
     BOX_USERS,
+    CACHE_CAP_BYTES,
     CONTESTANT,
     GAME_LINKS,
     NOTES,
@@ -39,6 +41,7 @@ from support import (
     by_run,
     declaration,
     facts_of,
+    filters_with,
     game,
     prepared,
     stepped,
@@ -715,7 +718,7 @@ def test_a_program_cannot_take_the_launchers_filter_off(run: Any) -> None:
         "inotify_init1": "ENOSYS",
         "NoNewPrivs": "1",
         "Seccomp": "2",
-        "Seccomp_filters": "3",
+        "Seccomp_filters": filters_with(3),
         "CapPrm": "0000000000000000",
         "CapEff": "0000000000000000",
     }
@@ -1088,6 +1091,8 @@ def test_each_program_takes_the_one_program_forms_inputs(tmp_path: Path) -> None
 def test_a_batch_of_more_programs_than_box_users_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(cache, "CACHE", tmp_path)
+    monkeypatch.setenv(cache.CAP_VARIABLE, CACHE_CAP_BYTES)
     monkeypatch.setenv(box.BOX_USERS_VARIABLE, "60000-60001")
     monkeypatch.setenv(box.STEP_MEMORY_VARIABLE, STEP_MEMORY_MB)
     programs = {name: Spec(CONTESTANT, "leave") for name in ("a", "b", "c")}

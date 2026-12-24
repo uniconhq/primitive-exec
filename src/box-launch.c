@@ -32,6 +32,14 @@
  * On x86_64 the filter covers the 32-bit x86 calls too, as isolate's does;
  * a call of any other architecture kills the process.
  *
+ * It also sets the limit on core files to 1 byte, which turns them off
+ * everywhere. Where the machine hands core files to a program, as WSL and
+ * many Linux systems do, the kernel passes over a limit of 0 and only 1 stops
+ * it. A program that crashed would else be written out whole first, on the
+ * clock of its run and to a place outside its box. isolate gives its limit in
+ * kilobytes, so exec asks it for one and this lowers it. The filter refuses a
+ * change of it, as a program could else set 0 and have itself written out.
+ *
  * The capability bounding set stays as isolate leaves it: dropping from it
  * needs CAP_SETPCAP, which the box's user has not, and under no_new_privs
  * no capability can be gained anyway.
@@ -50,6 +58,7 @@
 #include <string.h>
 #include <sys/inotify.h>
 #include <sys/prctl.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -108,6 +117,10 @@ main(int argc, char **argv)
   if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0)
     die("prctl(PR_SET_NO_NEW_PRIVS)", errno);
 
+  static const struct rlimit no_core = { 1, 1 };
+  if (!self_test && setrlimit(RLIMIT_CORE, &no_core) < 0)
+    die("setrlimit(RLIMIT_CORE)", errno);
+
   scmp_filter_ctx ctx = seccomp_init(SCMP_ACT_ALLOW);
   if (!ctx)
     die("seccomp_init", 0);
@@ -142,6 +155,16 @@ main(int argc, char **argv)
         if (err < 0)
           die("seccomp_rule_add(fcntl)", -err);
       }
+  err = seccomp_rule_add(ctx, SCMP_ACT_ERRNO(EPERM), SCMP_SYS(setrlimit), 1,
+                         SCMP_A0(SCMP_CMP_MASKED_EQ, 0xffffffff, RLIMIT_CORE));
+  if (err < 0)
+    die("seccomp_rule_add(setrlimit)", -err);
+  /* Without a new limit, prlimit64 only reads the one there is. */
+  err = seccomp_rule_add(ctx, SCMP_ACT_ERRNO(EPERM), SCMP_SYS(prlimit64), 2,
+                         SCMP_A1(SCMP_CMP_MASKED_EQ, 0xffffffff, RLIMIT_CORE),
+                         SCMP_A2(SCMP_CMP_NE, 0));
+  if (err < 0)
+    die("seccomp_rule_add(prlimit64)", -err);
   err = seccomp_load(ctx);
   if (err < 0)
     die("seccomp_load", -err);
