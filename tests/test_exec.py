@@ -128,10 +128,10 @@ def program_ports(form: str) -> dict[str, Any]:
     return ports["programs"]["inputs"] if form == "programs" else ports
 
 
-def test_a_program_of_either_form_has_the_same_default_time_limits() -> None:
-    """exec reads the default CPU limit and the wall rule from the
-    one-program form, so the several-programs form declares the same."""
-    for name in ("cpu_time_limit", "wall_time_limit"):
+def test_a_program_of_either_form_has_the_same_default_limits() -> None:
+    """exec reads the default limits and the wall rule from the one-program
+    form, so the several-programs form declares the same."""
+    for name in ("cpu_time_limit", "wall_time_limit", "memory_limit"):
         one, several = program_ports("one")[name], program_ports("programs")[name]
         assert one.get("default") == several.get("default")
         assert one.get("default_from") == several.get("default_from")
@@ -307,6 +307,14 @@ def test_an_input_that_does_not_hold_is_named_with_its_run(tmp_path: Path) -> No
     assert step_error(tmp_path) == (
         "the input named data of run main-1 names an item 'a b', not a plain name"
     )
+
+
+def test_a_program_alone_needs_only_its_source_and_language(tmp_path: Path) -> None:
+    batch_inputs(tmp_path, "", [("main-1", "")], None, None)
+    (read,) = prepared(tmp_path)
+    (program,) = read.programs
+    assert read.form == "one"
+    assert (program.memory_limit, program.cpu_limit) == (256, 2)
 
 
 def test_every_input_is_read(tmp_path: Path) -> None:

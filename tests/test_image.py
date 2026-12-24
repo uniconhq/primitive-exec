@@ -107,7 +107,7 @@ def run_batch(
     source: str | dict[str, str],
     items: list[tuple[str, str]],
     cpu_time_limit: float | None = 1.0,
-    memory_limit: float = 64,
+    memory_limit: float | None = 64,
     wall_time_limit: float | None = None,
     data: dict[str, dict[str, bytes]] | None = None,
     language: str = "python",
@@ -633,6 +633,15 @@ def test_a_hostile_run_cannot_reach_the_program_that_watches_it(
     interrupted = printed(work, outputs["main-interrupt"]).splitlines()
     assert interrupted[-1] == "still here"
     assert printed(work, outputs["main-ok"]) == "42\n"
+
+
+def test_a_program_given_no_limits_is_held_to_256_mb(
+    tmp_path: Path, run_image: RunImage
+) -> None:
+    items = [("main-grow", "grow\n"), ("main-ok", "double\n21\n")]
+    outputs = run_batch(run_image, tmp_path / "work", PROGRAM, items, None, None)
+    assert outcomes(outputs) == {"main-grow": "memory_limit", "main-ok": "finished"}
+    assert 200 * 1024 < outputs["main-grow"]["memory_kb"] <= 256 * 1024
 
 
 def test_memory_is_the_whole_runs(tmp_path: Path, run_image: RunImage) -> None:

@@ -180,6 +180,19 @@ def test_programs_the_container_cannot_hold_together_are_an_error_of_the_step(
     assert "step's 1088 MB leaves 1024 MB" in result["error"]
 
 
+def test_a_linked_program_given_no_memory_limit_is_held_to_256_mb(
+    tmp_path: Path, run_image: RunImage
+) -> None:
+    played = game("grow", entrant_time_limit=5, entrant_memory_limit=None)
+    items: list[TestItem] = [("main-grow", played, GAME_LINKS)]
+    limits = container_limits(items)
+    assert limits["memory_mb"] == 1024 + 256 + 64
+    batch_inputs(tmp_path / "work", items)
+    outputs = by_run(run_image(tmp_path / "work", limits))["main-grow"]
+    assert outputs["entrant.ended"] == "memory_limit"
+    assert 200 * 1024 < outputs["entrant.memory_kb"] <= 256 * 1024
+
+
 def test_a_judge_that_does_not_finish_gives_a_values_error(
     tmp_path: Path, run_image: RunImage
 ) -> None:

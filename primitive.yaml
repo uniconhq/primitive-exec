@@ -61,7 +61,9 @@ forms:
         description: Seconds of real time the program may take; twice the CPU limit and one more when left out.
       memory_limit:
         type: number
-        description: Megabytes of memory the program may use.
+        optional: true
+        default: 256
+        description: Megabytes of memory the program may use; 256 when left out.
       gpus:
         type: number
         optional: true
@@ -167,7 +169,9 @@ forms:
             description: Seconds of real time the program may take; twice the CPU limit and one more when left out.
           memory_limit:
             type: number
-            description: Megabytes of memory the program may use.
+            optional: true
+            default: 256
+            description: Megabytes of memory the program may use; 256 when left out.
           gpus:
             type: number
             optional: true
@@ -249,7 +253,7 @@ forms:
         type: file
         runs: false
         description: The locked packages of the program's own set for this platform, with a link to each piece.
-      program:
+      source:
         type: folder
         many: true
         runs: true

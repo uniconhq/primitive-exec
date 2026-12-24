@@ -1134,7 +1134,7 @@ def compile_step(
     one source folder `1/source/` of the task, and return each item's
     outputs by run."""
     write_source(work / TASK / "1" / "source", source, language)
-    inputs: dict[str, Any] = {"program": [Task("1/source/")], "language": language}
+    inputs: dict[str, Any] = {"source": [Task("1/source/")], "language": language}
     if entry is not None:
         inputs["entry"] = entry
     batch = [(run, dict(inputs)) for run in runs]
@@ -1271,13 +1271,13 @@ def test_a_source_that_does_not_compile_is_a_compile_error(
 def test_a_program_whose_items_clash_is_a_compile_error(
     boxes: None, tmp_path: Path
 ) -> None:
-    """Two items of `program` holding the same name end the build as
+    """Two items of `source` holding the same name end the build as
     `compile_error`, with the name in the log."""
     write_source(tmp_path / TASK / "1" / "source", "print(1)\n", "python")
     (tmp_path / TASK / "2").mkdir()
     (tmp_path / TASK / "2" / "main.py").write_text("print(2)\n")
     program = [Task("1/source/"), Task("2/main.py")]
-    runs = [("alone", {"program": program, "language": "python"})]
+    runs = [("alone", {"source": program, "language": "python"})]
     attach(tmp_path, runs)
     write_step(tmp_path, runs, batched=False)
     assert stepped(tmp_path) == 0
@@ -1290,7 +1290,7 @@ def test_a_build_given_alone_is_answered_alone(boxes: None, tmp_path: Path) -> N
     """A step forge does once gives no value per run, and exec answers with its
     outputs alone."""
     write_source(tmp_path / TASK / "1" / "source", "print(1)\n", "python")
-    runs = [("alone", {"program": [Task("1/source/")], "language": "python"})]
+    runs = [("alone", {"source": [Task("1/source/")], "language": "python"})]
     attach(tmp_path, runs)
     write_step(tmp_path, runs, batched=False)
     assert stepped(tmp_path) == 0
@@ -1461,7 +1461,7 @@ def test_a_step_without_the_machines_cache_is_a_fault(
 ) -> None:
     monkeypatch.setattr(cache, "CACHE", tmp_path / "no-cache")
     write_source(tmp_path / TASK / "source", "print(1)\n", "python")
-    runs = [("alone", {"program": [Task("source/")], "language": "python"})]
+    runs = [("alone", {"source": [Task("source/")], "language": "python"})]
     attach(tmp_path, runs)
     write_step(tmp_path, runs, batched=False)
     assert stepped(tmp_path) == 0

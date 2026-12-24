@@ -26,9 +26,6 @@ VALUE_KEYS = frozenset(
     {"type", "optional", "better", "at_least", "at_most", "outcomes"}
 )
 OUTCOME_WORD = re.compile(r"[a-z][a-z_]*")
-BUILD_INPUTS = frozenset({"program", "language", "entry", "environment"})
-"""What an item of the build form gives, and an item gives nothing else
-only in that form: the one-program form also needs its limits."""
 
 type Form = Literal["one", "programs", "build"]
 
@@ -153,8 +150,8 @@ class Item:
 def read_item(run: str, number: int, ports: dict[str, Any]) -> Item:
     if len(run) > 255 or not RUN_ID.fullmatch(run):
         raise PrimitiveError(f"the batch item run {run!r} is not a run id")
-    if "programs" not in ports and set(ports) <= BUILD_INPUTS:
-        source = read_source(ports, f"run {run}")
+    if "source" in ports:
+        source = read_source(ports, ports["source"], f"run {run}")
         return Item(run=run, number=number, programs=(), form="build", source=source)
     if "programs" not in ports:
         program = read_program("program", ports, f"run {run}", several=False)
@@ -189,10 +186,13 @@ def read_program(name: str, inputs: dict[str, Any], what: str, several: bool) ->
             f"the input named manifest of {what}",
             own_names(several),
         )
+    default = form("one")["inputs"]["memory_limit"]["default"]
     entry = Entry(
         name=name,
-        source=read_source(inputs, what),
-        memory_limit=positive_number(inputs, "memory_limit", what),
+        source=read_source(inputs, inputs["program"], what),
+        memory_limit=positive_number(
+            {"memory_limit": default} | inputs, "memory_limit", what
+        ),
         cpu_time_limit=seconds(inputs, "cpu_time_limit", what),
         wall_time_limit=seconds(inputs, "wall_time_limit", what),
         data=named_files(inputs, "data", what),
@@ -224,14 +224,14 @@ def seconds(inputs: dict[str, Any], name: str, what: str) -> float | None:
     return value
 
 
-def read_source(inputs: dict[str, Any], what: str) -> Source:
+def read_source(inputs: dict[str, Any], program: list[Path], what: str) -> Source:
     language = inputs.get("language")
     if language not in LANGUAGES:
         raise PrimitiveError(
             f"the input named language of {what} is not one of {', '.join(LANGUAGES)}"
         )
     entry = inputs.get("entry", "").strip() or None
-    return Source(tuple(inputs["program"]), str(language), entry, inputs["environment"])
+    return Source(tuple(program), str(language), entry, inputs["environment"])
 
 
 class Core(yaml.SafeLoader):

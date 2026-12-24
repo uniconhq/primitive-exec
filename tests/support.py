@@ -290,7 +290,7 @@ def returned_outcomes(function: Callable[..., object]) -> set[str]:
 
 def container_limits(
     cpu_time_limit: float | None,
-    memory_limit: float,
+    memory_limit: float | None,
     items: int,
     wall_time_limit: float | None = None,
     language: str = "python",
@@ -299,11 +299,11 @@ def container_limits(
 ) -> dict[str, int]:
     """The container limits the harness gives a batch, from the declaration.
 
-    Each limit is raised by each of its `limits_from` sources whose input
-    is given, the memory a language's compile takes for its name, rounded up, the
-    largest winning; a batch's time and CPU are
-    the per-item value times the number of items, and its time has
-    `once_time_ms` added once, for the compile.
+    Each limit is raised by each of its `limits_from` sources whose input is
+    given or has a default, the memory a language's compile takes for its
+    name, rounded up, the largest winning; a batch's time and CPU are the
+    per-item value times the number of items, and its time has `once_time_ms`
+    added once, for the compile.
     """
     document = declaration()
     inputs = {
@@ -320,6 +320,8 @@ def container_limits(
             continue
         for rule in document.get("limits_from", {}).get(name, []):
             given = inputs[rule["input"]]
+            if given is None:
+                given = document["inputs"][rule["input"]].get("default")
             if isinstance(given, str):
                 given = document["languages"][given]["memory_mb"]
             if given is not None:
@@ -397,7 +399,7 @@ def batch_inputs(
     source: str | dict[str, str],
     items: list[tuple[str, str]],
     cpu_time_limit: float | None = 1.0,
-    memory_limit: float = 64,
+    memory_limit: float | None = 64,
     wall_time_limit: float | None = None,
     data: Mapping[str, Mapping[str, bytes | Mapping[str, bytes]]] | None = None,
     manifest: dict[str, Any] | None = None,
@@ -425,7 +427,7 @@ def batch_ports(
     source: str | dict[str, str],
     items: list[tuple[str, str]],
     cpu_time_limit: float | None = 1.0,
-    memory_limit: float = 64,
+    memory_limit: float | None = 64,
     wall_time_limit: float | None = None,
     data: Mapping[str, Mapping[str, bytes | Mapping[str, bytes]]] | None = None,
     manifest: dict[str, Any] | None = None,
@@ -467,8 +469,9 @@ def batch_ports(
             "program": [Task("1/source/")],
             "language": language,
             "data": files,
-            "memory_limit": memory_limit,
         }
+        if memory_limit is not None:
+            ports["memory_limit"] = memory_limit
         if cpu_time_limit is not None:
             ports["cpu_time_limit"] = cpu_time_limit
         if wall_time_limit is not None:
@@ -1166,7 +1169,7 @@ class Spec:
     args: str
     language: str = "python"
     cpu_time_limit: float | None = 1.0
-    memory_limit: float = 64
+    memory_limit: float | None = 64
     wall_time_limit: float | None = None
     data: dict[str, bytes] = field(default_factory=dict)
     manifest: dict[str, Any] | None = None
@@ -1185,12 +1188,13 @@ def programs_container_limits(items: list[TestItem]) -> dict[str, int]:
 
     Each limit is raised by each of its `limits_from` sources, the sum or
     the largest of a number the item's programs take, or its `values` gives
-    their language, over those that give it, rounded up, the largest
-    winning; a batch's time and CPU are summed
-    over its items, and the others are the largest. The time has
-    `once_time_ms` added once, for the compile.
+    their language, over those that give it or its default, rounded up, the
+    largest winning; a batch's time and CPU are summed over its items, and
+    the others are the largest. The time has `once_time_ms` added once, for
+    the compile.
     """
     document = declaration("programs")
+    ports = document["inputs"]["programs"]["inputs"]
     limits: dict[str, int] = {}
     for name, floor in document["limits"].items():
         if name == "once_time_ms":
@@ -1199,13 +1203,13 @@ def programs_container_limits(items: list[TestItem]) -> dict[str, int]:
         for _, programs, _ in items:
             value = floor
             for rule in document.get("limits_from", {}).get(name, []):
-                over = rule.get("sum") or rule.get("max")
+                over = (rule.get("sum") or rule.get("max")).split(".")[1]
                 numbers = [
                     document["languages"][number]["memory_mb"]
                     if "values" in rule
                     else number
                     for spec in programs.values()
-                    if (number := getattr(spec, over.split(".")[1])) is not None
+                    if (number := getattr(spec, over) or ports[over].get("default"))
                 ]
                 if not numbers:
                     continue
@@ -1247,12 +1251,10 @@ def programs_batch_ports(work: Path, items: list[TestItem]) -> list[tuple[str, P
             inputs: dict[str, Any] = {
                 "program": [Task(f"{stored[written]}/")],
                 "language": spec.language,
-                "memory_limit": spec.memory_limit,
             }
-            if spec.cpu_time_limit is not None:
-                inputs["cpu_time_limit"] = spec.cpu_time_limit
-            if spec.wall_time_limit is not None:
-                inputs["wall_time_limit"] = spec.wall_time_limit
+            for limit in ("memory_limit", "cpu_time_limit", "wall_time_limit"):
+                if (value := getattr(spec, limit)) is not None:
+                    inputs[limit] = value
             data = {"args": spec.args.encode()} | spec.data
             (folder / "data").mkdir()
             for file_name, content in data.items():
@@ -1284,7 +1286,7 @@ def facts_of(work: Path, outputs: dict[str, Any]) -> dict[str, dict[str, Any]]:
     }
 
 
-def game(entrant: str, judge: str = "guess", **limits: float) -> Programs:
+def game(entrant: str, judge: str = "guess", **limits: float | None) -> Programs:
     """The guessing game: `ENTRANT` playing `entrant` against `JUDGE`
     playing `judge`, with the secret and `GUESSES`. `limits` gives either's
     time or memory limit as `entrant_time_limit` and the like; the judge's
