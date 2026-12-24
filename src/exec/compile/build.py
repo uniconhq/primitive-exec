@@ -95,7 +95,7 @@ def build(
     """Compile `program`, its items' files and folders put in one folder,
     into `work/program`. The program is read in a child process held to the
     compile box's memory, which the step has room for: a file of the
-    entrant's may take many times its size to read."""
+    contestant's may take many times its size to read."""
     work.mkdir()
     copy, made = work / "source", work / "program"
     deadline = time.monotonic() + PREPARE_SECONDS
@@ -187,7 +187,7 @@ def installed(name: str, environment: Path) -> str:
 def take_program(tool: Tool, own: Recipe, this: Compile, program: Path) -> Tool:
     """Make the program from what the compiler wrote, by the recipe. A
     program exec fails to write is one over the limit, since the folder is
-    the entrant's; a full disk is the step's error."""
+    the contestant's; a full disk is the step's error."""
     if not plain_folder(this.out):
         return Tool(1, tool.log + "the compiler's folder is not a folder\n")
     try:

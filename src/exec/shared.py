@@ -70,7 +70,7 @@ class PrimitiveError(Exception):
 
 def no_room(error: OSError) -> PrimitiveError | None:
     """The step's error for a write the step's disk had no room for. A full
-    disk is the machine's to fix, never the entrant's however much they
+    disk is the machine's to fix, never the contestant's however much they
     gave, so it ends the step as a `system_error` against the primitive."""
     if error.errno != errno.ENOSPC:
         return None

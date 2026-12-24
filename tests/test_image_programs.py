@@ -36,7 +36,7 @@ from support import (
 
 pytestmark = pytest.mark.image
 
-ENTRANT_CPP = """
+CONTESTANT_CPP = """
 #include <bits/stdc++.h>
 int main() {
     std::string c;
@@ -65,8 +65,8 @@ static void put(const char* name, const std::string& value) {
 int main() {
     std::string c;
     std::ifstream("/data/args") >> c;
-    std::ofstream out("/pipes/to_entrant");
-    std::ifstream in("/pipes/from_entrant");
+    std::ofstream out("/pipes/to_contestant");
+    std::ifstream in("/pipes/from_contestant");
     if (c == "greet") {
         std::string y(1 << 20, 'y');
         out << y << std::flush;
@@ -95,7 +95,7 @@ int main() {
 }
 """
 """A native judge, which `SIGPIPE` kills as it kills most: `greet` writes
-1 MB before it reads, and `plain` reads first. The native entrant
+1 MB before it reads, and `plain` reads first. The native contestant
 `hang-up` reads one byte and leaves."""
 
 
@@ -115,17 +115,17 @@ def test_the_guessing_game_through_the_image(
     result = run_image(work, container_limits(items))
     programs_check(
         result,
-        {"entrant": frozenset(), "judge": frozenset(GUESSES["values"])},
+        {"contestant": frozenset(), "judge": frozenset(GUESSES["values"])},
     )
     outputs = by_run(result)
     assert outputs["main-guess"]["judge.guesses"] == 10
     assert outputs["main-guess"]["judge.verdict"] == "accepted"
-    assert outputs["main-guess"]["entrant.ended"] == "finished"
-    assert outputs["main-wrong"]["entrant.ended"] in ("finished", "crashed")
-    assert outputs["main-slow"]["entrant.ended"] == "time_limit"
-    assert outputs["main-slow"]["judge.stopped_by"] == "entrant"
+    assert outputs["main-guess"]["contestant.ended"] == "finished"
+    assert outputs["main-wrong"]["contestant.ended"] in ("finished", "crashed")
+    assert outputs["main-slow"]["contestant.ended"] == "time_limit"
+    assert outputs["main-slow"]["judge.stopped_by"] == "contestant"
     assert outputs["main-slow"]["judge.values_error"] == (
-        "it did not finish but was stopped when entrant ended"
+        "it did not finish but was stopped when contestant ended"
     )
     facts = facts_of(work, outputs["main-wrong"])
     assert facts["judge"]["values"]["verdict"] == "wrong_answer"
@@ -133,12 +133,12 @@ def test_the_guessing_game_through_the_image(
 
 
 def test_native_programs_compile_and_play(tmp_path: Path, run_image: RunImage) -> None:
-    """A native judge writing to an entrant that left dies of `SIGPIPE`,
-    after the entrant ended."""
+    """A native judge writing to a contestant that left dies of `SIGPIPE`,
+    after the contestant ended."""
 
-    def pair(entrant_case: str, judge_case: str) -> dict[str, Spec]:
+    def pair(contestant_case: str, judge_case: str) -> dict[str, Spec]:
         return {
-            "entrant": Spec(ENTRANT_CPP, entrant_case, language="cpp"),
+            "contestant": Spec(CONTESTANT_CPP, contestant_case, language="cpp"),
             "judge": Spec(
                 JUDGE_CPP,
                 judge_case,
@@ -156,12 +156,12 @@ def test_native_programs_compile_and_play(tmp_path: Path, run_image: RunImage) -
     ]
     batch_inputs(work, items)
     outputs = by_run(run_image(work, container_limits(items)))
-    assert outputs["main-guess"]["entrant.log"] == ""
+    assert outputs["main-guess"]["contestant.log"] == ""
     assert outputs["main-guess"]["judge.guesses"] == 10
     left = facts_of(work, outputs["main-hang-up"])
-    assert left["entrant"]["ended"] == "finished"
+    assert left["contestant"]["ended"] == "finished"
     assert left["judge"]["signal"] == "SIGPIPE"
-    assert left["judge"]["ended_at"] >= left["entrant"]["ended_at"]
+    assert left["judge"]["ended_at"] >= left["contestant"]["ended_at"]
 
 
 def test_programs_the_container_cannot_hold_together_are_an_error_of_the_step(
@@ -171,7 +171,7 @@ def test_programs_the_container_cannot_hold_together_are_an_error_of_the_step(
     room, do not fit a step of 1088 MB: exec says so before any program
     runs, rather than leave the step's limit to kill one and be read as its
     own memory limit."""
-    played = game("guess", entrant_memory_limit=512, judge_memory_limit=512)
+    played = game("guess", contestant_memory_limit=512, judge_memory_limit=512)
     items: list[TestItem] = [("main-1", played, GAME_LINKS)]
     batch_inputs(tmp_path / "work", items)
     limits = container_limits(items) | {"memory_mb": 1088}
@@ -183,28 +183,28 @@ def test_programs_the_container_cannot_hold_together_are_an_error_of_the_step(
 def test_a_linked_program_given_no_memory_limit_is_held_to_256_mb(
     tmp_path: Path, run_image: RunImage
 ) -> None:
-    played = game("grow", entrant_time_limit=5, entrant_memory_limit=None)
+    played = game("grow", contestant_time_limit=5, contestant_memory_limit=None)
     items: list[TestItem] = [("main-grow", played, GAME_LINKS)]
     limits = container_limits(items)
     assert limits["memory_mb"] == 1024 + 256 + 64
     batch_inputs(tmp_path / "work", items)
     outputs = by_run(run_image(tmp_path / "work", limits))["main-grow"]
-    assert outputs["entrant.ended"] == "memory_limit"
-    assert 200 * 1024 < outputs["entrant.memory_kb"] <= 256 * 1024
+    assert outputs["contestant.ended"] == "memory_limit"
+    assert 200 * 1024 < outputs["contestant.memory_kb"] <= 256 * 1024
 
 
 def test_a_judge_that_does_not_finish_gives_a_values_error(
     tmp_path: Path, run_image: RunImage
 ) -> None:
-    """And no verdict, however the entrant ended; one that finishes gives its
-    verdict, however the entrant ended."""
+    """And no verdict, however the contestant ended; one that finishes gives its
+    verdict, however the contestant ended."""
     finishes = {
         "main-guess": (game("guess"), True),
         "main-wrong": (game("wrong"), True),
         "main-leave": (game("leave"), True),
         "main-crash": (game("crash"), True),
         "main-slow": (game("slow"), False),
-        "main-grow": (game("grow", entrant_memory_limit=48), False),
+        "main-grow": (game("grow", contestant_memory_limit=48), False),
         "main-hang-up": (game("hang-up", "pipe"), False),
         "main-raise": (game("hang-up", "pipe-python"), False),
         "main-farewell": (game("guess", "farewell"), False),

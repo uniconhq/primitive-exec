@@ -563,7 +563,7 @@ def test_a_run_whose_part_the_submission_did_not_give_is_left_out(
     work: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     inputs = GRADE | {
-        "code": json.dumps({"entrant": "code", "part": [1, 2]}),
+        "code": json.dumps({"contestant": "code", "part": [1, 2]}),
         "input": json.dumps({"task": ["/1.in", "/1.in"]}),
     }
     write("step/in/submission/files/code/1/main.py", "print(1)\n")
@@ -676,7 +676,7 @@ def test_the_environment_names_its_set_of_the_tasks_lock_and_its_store(
     }
     write("step/in/task/lock.json", json.dumps(lock))
 
-    # The entrant's code reads the task's set.
+    # The contestant's code reads the task's set.
     found = prepared(monkeypatch, "solution", GRADE)
 
     environment = found["items"][0].programs[0].source.environment
@@ -714,7 +714,7 @@ def test_a_nested_workflow_takes_its_inputs_and_gives_its_output_through_forgejo
     `box`, here the classic one taking `box`'s `source` as its `code`: the
     step inside reads what `box` passes it, under the prefix `box.`, and
     `count` reads the output Forgejo hands up."""
-    outer = {"prefix": "", "code": '{"entrant": "code"}', "name": '"you"'}
+    outer = {"prefix": "", "code": '{"contestant": "code"}', "name": '"you"'}
     inner = called("box-workflow", "main.yml", "box", outer)
     assert inner["prefix"] == "box."
     assert inner["n"] == '"3"'
@@ -776,9 +776,9 @@ def judged(
 @pytest.mark.parametrize(
     ("given", "files"),
     [
-        ('{"entrant": "page"}', ["page.txt"]),
-        ('{"entrant": "pages", "part": 2}', ["two.txt"]),
-        ('{"entrant": "site"}', ["a.txt", "deep/b.txt"]),
+        ('{"contestant": "page"}', ["page.txt"]),
+        ('{"contestant": "pages", "part": 2}', ["two.txt"]),
+        ('{"contestant": "site"}', ["a.txt", "deep/b.txt"]),
         ('{"task": "/1.in"}', ["1.in"]),
         ('{"task": "/checks/"}', ["1.in", "2.in"]),
         ('{"workflow": "/diff/diff.py"}', ["diff.py"]),

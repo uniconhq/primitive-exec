@@ -424,8 +424,8 @@ def make_links(
     exec keeps every end as the program's stand-in, until it has seen the
     program end. The program at the other end then sees no end of input
     or `SIGPIPE` before exec has read how this one ended and stopped it
-    where that stops the others, so a judge stopped for the entrant's limit
-    is stopped before it can read the entrant gone and judge that.
+    where that stops the others, so a judge stopped for the contestant's limit
+    is stopped before it can read the contestant gone and judge that.
     """
     by_name = {each.entry.name: each for each in running}
     for each in running:

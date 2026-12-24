@@ -631,12 +631,12 @@ def test_an_entry_problem_is_a_compile_error(
 def test_the_items_of_a_program_are_put_in_one_folder(tmp_path: Path) -> None:
     """A folder item keeps its layout and a file item its own name, side by
     side, and the entry may name the file of any item, as a harness given
-    beside the entrant's code."""
+    beside the contestant's code."""
     harness = make_folder(
         tmp_path / "harness",
         {"grader.py": 'if __name__ == "__main__": pass\n', "lib/util.py": ""},
     )
-    solution = tmp_path / "entrant" / "solution.py"
+    solution = tmp_path / "contestant" / "solution.py"
     solution.parent.mkdir()
     solution.write_text('if __name__ == "__main__": pass\n')
     copy = tmp_path / "copy"
@@ -895,7 +895,7 @@ def test_a_cell_python_cannot_read_as_tokens_is_left_to_the_compile(
 def test_a_notebook_that_is_not_one_is_a_compile_error(
     tmp_path: Path, text: str, line: str
 ) -> None:
-    """What an entrant uploads is theirs, so a broken notebook is an outcome,
+    """What a contestant uploads is theirs, so a broken notebook is an outcome,
     never an `error`."""
     folder = make_folder(tmp_path / "folder", {"run.ipynb": text})
     with pytest.raises(shared.CompileError) as raised:
@@ -1529,7 +1529,7 @@ def test_a_program_left_as_a_link_is_no_program(
 def test_a_program_that_cannot_be_written_is_a_compile_error_but_on_a_full_disk(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, language: str
 ) -> None:
-    """The folder is the entrant's, so packing or taking its program failing
+    """The folder is the contestant's, so packing or taking its program failing
     is theirs too, but a write the step's disk has no room for is the
     step's error."""
     raised = OSError(errno.EFBIG, "File too large")
@@ -1607,7 +1607,7 @@ def test_a_source_over_32_mb_is_refused_before_it_is_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """exec reads a source whole to find the entry, so one that could make
-    no program is the entrant's to fix, never exec's memory."""
+    no program is the contestant's to fix, never exec's memory."""
     monkeypatch.setattr(shared, "BINARY_LIMIT", 10)
     folder = make_folder(
         tmp_path / "folder", {"a.c": "int x;\n", "b.c": "int y;\n" * 2}

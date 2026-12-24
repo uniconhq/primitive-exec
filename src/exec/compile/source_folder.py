@@ -216,7 +216,7 @@ def single_file(path: Path, own: Recipe) -> tuple[str, str | None]:
 
 def source_name(source: Path, suffixes: tuple[str, ...]) -> str:
     """The name the source is compiled under: its own, so the log names the
-    entrant's file, unless it could be read as an option or a path.
+    contestant's file, unless it could be read as an option or a path.
     """
     name = source.name
     if SAFE_NAME.fullmatch(name) and name.endswith(suffixes):

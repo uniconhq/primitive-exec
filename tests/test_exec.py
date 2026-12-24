@@ -551,11 +551,11 @@ def test_a_program_of_two_items_imports_one_from_the_other(
         'import solution\nif __name__ == "__main__":\n    print(solution.answer())\n'
     )
     runs = batch_ports(work, {"grader.py": harness}, [("main-1", "")])
-    (work / TASK / "entrant").mkdir()
-    (work / TASK / "entrant" / "solution.py").write_text(
+    (work / TASK / "contestant").mkdir()
+    (work / TASK / "contestant" / "solution.py").write_text(
         "def answer():\n    return 7\n"
     )
-    runs[0][1]["program"] = [Task("1/source/"), Task("entrant/solution.py")]
+    runs[0][1]["program"] = [Task("1/source/"), Task("contestant/solution.py")]
     write_step(work, runs)
     stepped(work)
     outputs = by_run(json.loads((work / "outputs.json").read_text()))["main-1"]
@@ -1948,8 +1948,8 @@ def test_a_run_that_did_not_finish_gives_no_values(
 
 def test_a_run_another_stopped_gives_no_values_and_names_it(tmp_path: Path) -> None:
     folder = write_outbox(tmp_path / "out", {"score": b"1"})
-    assert report.values("crashed", folder, DIFF, "entrant") == {
-        "values_error": "it did not finish but was stopped when entrant ended"
+    assert report.values("crashed", folder, DIFF, "contestant") == {
+        "values_error": "it did not finish but was stopped when contestant ended"
     }
 
 

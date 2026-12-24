@@ -17,7 +17,7 @@ from exec.compile.environment import LockedSet
 from exec.inputs import ALONE_RUN, Item, read_item
 from exec.shared import SCHEMA_VERSION, PrimitiveError, form
 from exec.values import (
-    FromEntrant,
+    FromContestant,
     FromStep,
     InFolder,
     NoFiles,
@@ -228,8 +228,8 @@ class Step:
             case WorkflowFile(file, pin):
                 folder = "workflow" if pin is None else f"pins/{pin}"
                 return self.placed(folder, file, kind)
-            case FromEntrant(name, part):
-                return self.entrant(name, part, kind)
+            case FromContestant(name, part):
+                return self.contestant(name, part, kind)
             case FromStep(step, output):
                 return self.output(step, output, kind, run)
             case RunsFile(runs):
@@ -239,7 +239,7 @@ class Step:
                 store = f"{server}/{PACKAGES}.git/info/lfs/objects"
                 return LockedSet(self.placed("task", file, "file"), name, store)
 
-    def entrant(self, name: str, part: int | None, kind: str) -> Any:
+    def contestant(self, name: str, part: int | None, kind: str) -> Any:
         """`StoppedError` for a part the submission did not give."""
         found = self.submission.get(name)
         if part is not None and found is not None:

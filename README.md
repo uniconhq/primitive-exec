@@ -1,6 +1,6 @@
 # primitive-exec
 
-The `exec` primitive, `unicon/exec` in workflows. It compiles entrant
+The `exec` primitive, `unicon/exec` in workflows. It compiles contestant
 and organiser code and runs it under limits, each run in an
 [isolate](https://github.com/ioi/isolate) box of its own. It has three
 forms: `one` runs one program, `programs` runs up to 8 programs linked by

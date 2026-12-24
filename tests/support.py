@@ -1146,7 +1146,7 @@ GUESSES = {
     }
 }
 """The manifest of `JUDGE`'s guessing game: its verdict, `accepted` or
-`wrong_answer`, what it says of it, and how many guesses the entrant took."""
+`wrong_answer`, what it says of it, and how many guesses the contestant took."""
 
 NOTES: dict[str, Any] = {"values": {"message": {"type": "text"}}}
 """The manifest of a test program that says what it saw in its
@@ -1155,7 +1155,7 @@ NOTES: dict[str, Any] = {"values": {"message": {"type": "text"}}}
 SECRET = {"secret": b"737\n"}
 """The judge's hidden input for the guessing game: the number to guess."""
 
-GAME_LINKS = ["entrant -> judge", "judge -> entrant"]
+GAME_LINKS = ["contestant -> judge", "judge -> contestant"]
 
 
 @dataclass(frozen=True)
@@ -1286,18 +1286,18 @@ def facts_of(work: Path, outputs: dict[str, Any]) -> dict[str, dict[str, Any]]:
     }
 
 
-def game(entrant: str, judge: str = "guess", **limits: float | None) -> Programs:
-    """The guessing game: `ENTRANT` playing `entrant` against `JUDGE`
+def game(contestant: str, judge: str = "guess", **limits: float | None) -> Programs:
+    """The guessing game: `CONTESTANT` playing `contestant` against `JUDGE`
     playing `judge`, with the secret and `GUESSES`. `limits` gives either's
-    time or memory limit as `entrant_time_limit` and the like; the judge's
-    time limit is 2 s and the entrant's 1 s, so the entrant's wall clock
+    time or memory limit as `contestant_time_limit` and the like; the judge's
+    time limit is 2 s and the contestant's 1 s, so the contestant's wall clock
     runs out first, as `unicon/interactive@v3` asks."""
     return {
-        "entrant": Spec(
-            ENTRANT,
-            entrant,
-            cpu_time_limit=limits.get("entrant_time_limit", 1.0),
-            memory_limit=limits.get("entrant_memory_limit", 64),
+        "contestant": Spec(
+            CONTESTANT,
+            contestant,
+            cpu_time_limit=limits.get("contestant_time_limit", 1.0),
+            memory_limit=limits.get("contestant_memory_limit", 64),
         ),
         "judge": Spec(
             JUDGE,
@@ -1310,7 +1310,7 @@ def game(entrant: str, judge: str = "guess", **limits: float | None) -> Programs
     }
 
 
-ENTRANT = r"""
+CONTESTANT = r"""
 import os, sys, time
 
 case = open("/data/args").read().split()[0]
@@ -1368,7 +1368,7 @@ elif case == "unflushed":
     to_judge.write("500\n")
     from_judge.readline()
 """
-"""The entrant, the case it plays the first word of its `args`, talking to
+"""The contestant, the case it plays the first word of its `args`, talking to
 `JUDGE` through `/pipes/to_judge` and `/pipes/from_judge` when it has them:
 `guess` finds the judge's number by halving; `slow` does too, too slowly;
 `wrong` guesses 1 for ever; `leave` exits at once and `fail` exits 3 at
@@ -1381,8 +1381,8 @@ JUDGE = r'''
 import os, signal, sys, time
 
 case = open("/data/args").read().split()[0]
-to_entrant = open("/pipes/to_entrant", "w")
-from_entrant = open("/pipes/from_entrant")
+to_contestant = open("/pipes/to_contestant", "w")
+from_contestant = open("/pipes/from_contestant")
 
 
 def put(name, value):
@@ -1398,9 +1398,9 @@ def judge(verdict, message, **values):
 
 
 def tell(text):
-    """Answer the entrant, which judges it on a closed pipe: it left."""
+    """Answer the contestant, which judges it on a closed pipe: it left."""
     try:
-        print(text, file=to_entrant, flush=True)
+        print(text, file=to_contestant, flush=True)
     except BrokenPipeError:
         judge("wrong_answer", "the program left")
         os._exit(0)
@@ -1409,7 +1409,7 @@ def tell(text):
 if case == "guess":
     secret = int(open("/data/secret").read())
     for guesses in range(1, 21):
-        line = from_entrant.readline()
+        line = from_contestant.readline()
         if not line.strip():
             judge("wrong_answer", "the program stopped guessing")
             break
@@ -1430,30 +1430,30 @@ elif case == "grow":
         blocks.append(b"x" * (8 * 1024 * 1024))
 elif case == "pipe":
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)
-    to_entrant.write("y" * (1 << 20))
-    to_entrant.flush()
+    to_contestant.write("y" * (1 << 20))
+    to_contestant.flush()
     judge("accepted", "it read it all", guesses=1)
 elif case == "pipe-python":
-    to_entrant.write("y" * (1 << 20))
-    to_entrant.flush()
+    to_contestant.write("y" * (1 << 20))
+    to_contestant.flush()
 elif case in ("farewell", "farewell-native"):
     if case == "farewell-native":
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     secret = int(open("/data/secret").read())
     guesses = 1
-    while (guess := int(from_entrant.readline())) != secret:
-        print("higher" if guess < secret else "lower", file=to_entrant, flush=True)
+    while (guess := int(from_contestant.readline())) != secret:
+        print("higher" if guess < secret else "lower", file=to_contestant, flush=True)
         guesses += 1
     judge("accepted", "found", guesses=guesses)
-    print("correct", file=to_entrant, flush=True)
+    print("correct", file=to_contestant, flush=True)
     time.sleep(0.3)
-    to_entrant.write("bye " * (1 << 18))
-    to_entrant.flush()
+    to_contestant.write("bye " * (1 << 18))
+    to_contestant.flush()
 elif case == "judge-pipe":
     judge("wrong_answer", "no")
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)
-    to_entrant.write("y" * (1 << 20))
-    to_entrant.flush()
+    to_contestant.write("y" * (1 << 20))
+    to_contestant.flush()
 elif case == "judge-wait":
     judge("wrong_answer", "no")
     time.sleep(60)
@@ -1467,18 +1467,18 @@ elif case == "no-verdict":
 elif case == "bad-number":
     judge("accepted", "counted", guesses=0)
 elif case == "word":
-    from_entrant.readline()
+    from_contestant.readline()
     judge("time_limit", "too slow")
 '''
 """The judge, the case it plays the first word of its `args`, talking to
-the entrant through `/pipes/to_entrant` and `/pipes/from_entrant`: `guess`
-holds the number in its `secret` data file and answers each guess `higher`,
-`lower` or `correct`, reporting how many it took, and a wrong answer after
-20 or when the entrant stops; `pipe` writes 1 MB with
+the contestant through `/pipes/to_contestant` and `/pipes/from_contestant`:
+`guess` holds the number in its `secret` data file and answers each guess
+`higher`, `lower` or `correct`, reporting how many it took, and a wrong answer
+after 20 or when the contestant stops; `pipe` writes 1 MB with
 `SIGPIPE` as a native program has it, and judges `accepted` if it lives;
 `pipe-python` does the same as Python has it, so the write raises and it
 exits 1, with no verdict; `farewell` plays `guess`, then after its
-`accepted` writes 1 MB of goodbye to the entrant that has gone, and raises,
+`accepted` writes 1 MB of goodbye to the contestant that has gone, and raises,
 and `farewell-native` dies of `SIGPIPE` doing so; `judge-pipe` does as
 `pipe` after a `wrong_answer`; `crash` exits 3; `grow` takes memory without
 end; `judge-wait` writes a `wrong_answer` and waits; `accept-now` judges

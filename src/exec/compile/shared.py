@@ -33,7 +33,7 @@ possessive, so a literal is read once."""
 
 
 class CompileError(Exception):
-    """The entrant's folder cannot be compiled as it is. The message is one
+    """The contestant's folder cannot be compiled as it is. The message is one
     line of the compile log."""
 
 

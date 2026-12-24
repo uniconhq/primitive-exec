@@ -34,7 +34,7 @@ class WorkflowFile:
 
 
 @dataclass(frozen=True, slots=True)
-class FromEntrant:
+class FromContestant:
     name: str
     part: int | None
 
@@ -71,7 +71,7 @@ type Value = (
     | NoFiles
     | TaskFile
     | WorkflowFile
-    | FromEntrant
+    | FromContestant
     | FromStep
     | RunsFile
     | TaskLock
@@ -115,8 +115,8 @@ def _one(given: dict[str, Any], port: str) -> Value:
             return TaskFile(path)
         case {"workflow": str(path)}:
             return WorkflowFile(path, given.get("pin"))
-        case {"entrant": str(name)}:
-            return FromEntrant(name, given.get("part"))
+        case {"contestant": str(name)}:
+            return FromContestant(name, given.get("part"))
         case {"step": str(step), "output": str(output)}:
             return FromStep(step, output)
         case {"runs": list(runs)}:

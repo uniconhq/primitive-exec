@@ -26,7 +26,7 @@ from exec import box, inputs, programs, report, shared
 from exec.compile.environment import LockedSet
 from support import (
     BOX_USERS,
-    ENTRANT,
+    CONTESTANT,
     GAME_LINKS,
     NOTES,
     SECRET,
@@ -121,8 +121,8 @@ def program(args: str, **options: Any) -> Spec:
 
 
 def test_the_guessing_game_correct_wrong_and_too_slow(run: Any) -> None:
-    """A slow entrant over its time limit stops the judge before it reads the
-    entrant gone, so the judge gives no values, only why."""
+    """A slow contestant over its time limit stops the judge before it reads the
+    contestant gone, so the judge gives no values, only why."""
     done = run(
         [
             ("main-guess", game("guess"), GAME_LINKS),
@@ -137,11 +137,13 @@ def test_the_guessing_game_correct_wrong_and_too_slow(run: Any) -> None:
         "message": "found",
         "guesses": 10,
     }
-    assert right["entrant"]["ended"] == "finished"
+    assert right["contestant"]["ended"] == "finished"
     assert outputs["main-guess"]["judge.guesses"] == 10
     assert outputs["main-guess"]["judge.verdict"] == "accepted"
-    assert outputs["main-guess"]["entrant.ended"] == "finished"
-    assert outputs["main-guess"]["entrant.facts"] == {"file": "out/1/entrant.json"}
+    assert outputs["main-guess"]["contestant.ended"] == "finished"
+    assert outputs["main-guess"]["contestant.facts"] == {
+        "file": "out/1/contestant.json"
+    }
 
     wrong = done.facts("main-wrong")
     assert wrong["judge"]["values"] == {
@@ -151,26 +153,26 @@ def test_the_guessing_game_correct_wrong_and_too_slow(run: Any) -> None:
     assert "judge.guesses" not in outputs["main-wrong"]
 
     slow = done.facts("main-slow")
-    assert slow["entrant"]["ended"] == "time_limit"
-    assert slow["entrant"]["time_ms"] >= 1000
-    assert "stopped_by" not in slow["entrant"]
-    assert slow["judge"]["stopped_by"] == "entrant"
+    assert slow["contestant"]["ended"] == "time_limit"
+    assert slow["contestant"]["time_ms"] >= 1000
+    assert "stopped_by" not in slow["contestant"]
+    assert slow["judge"]["stopped_by"] == "contestant"
     assert slow["judge"]["ended"] == "crashed"
     assert slow["judge"]["signal"] == "SIGKILL"
     assert "values" not in slow["judge"]
-    stopped = "it did not finish but was stopped when entrant ended"
+    stopped = "it did not finish but was stopped when contestant ended"
     assert slow["judge"]["values_error"] == stopped
     assert outputs["main-slow"]["judge.values_error"] == stopped
     assert outputs["main-slow"]["outcome"] == "finished"
-    assert slow["judge"]["ended_at"] >= slow["entrant"]["ended_at"]
+    assert slow["judge"]["ended_at"] >= slow["contestant"]["ended_at"]
 
 
-def test_an_entrant_that_leaves_early_is_judged_by_the_judge(run: Any) -> None:
+def test_a_contestant_that_leaves_early_is_judged_by_the_judge(run: Any) -> None:
     facts = one(run, game("leave"), GAME_LINKS)
-    assert facts["entrant"]["ended"] == "finished"
+    assert facts["contestant"]["ended"] == "finished"
     assert facts["judge"]["values"]["verdict"] == "wrong_answer"
     assert facts["judge"]["values"]["message"] == "the program stopped guessing"
-    assert facts["judge"]["ended_at"] >= facts["entrant"]["ended_at"]
+    assert facts["judge"]["ended_at"] >= facts["contestant"]["ended_at"]
 
 
 def test_a_judge_that_crashes_judges_nothing(run: Any) -> None:
@@ -182,116 +184,116 @@ def test_a_judge_that_crashes_judges_nothing(run: Any) -> None:
         judge["values_error"] == "it did not finish but crashed or exited with an error"
     )
     assert "signal" not in judge
-    assert facts["entrant"]["ended"] == "finished"
-    assert judge["ended_at"] < facts["entrant"]["ended_at"]
+    assert facts["contestant"]["ended"] == "finished"
+    assert judge["ended_at"] < facts["contestant"]["ended_at"]
 
 
-def test_a_judge_that_crashes_always_ends_before_the_entrant_it_let_go(
+def test_a_judge_that_crashes_always_ends_before_the_contestant_it_let_go(
     run: Any,
 ) -> None:
-    """The entrant waiting on a judge that crashed ends only once interact
+    """The contestant waiting on a judge that crashed ends only once interact
     lets it see the judge gone, often in the same millisecond: 6 of 40 ended
     at the judge's time when each wake's time was the clock's alone, which
-    the verdict script reads as a judge that ended after the entrant."""
+    the verdict script reads as a judge that ended after the contestant."""
     items = [(f"main-{n}", game("guess", "crash"), GAME_LINKS) for n in range(40)]
     done = run(items)
     assert "error" not in done.document, done.document
     for name, _, _ in items:
         facts = done.facts(name)
         assert facts["judge"]["ended"] == "crashed"
-        assert facts["entrant"]["ended"] == "finished"
-        assert facts["judge"]["ended_at"] < facts["entrant"]["ended_at"], name
+        assert facts["contestant"]["ended"] == "finished"
+        assert facts["judge"]["ended_at"] < facts["contestant"]["ended_at"], name
 
 
-def test_a_judge_over_its_own_memory_stops_the_entrant(run: Any) -> None:
+def test_a_judge_over_its_own_memory_stops_the_contestant(run: Any) -> None:
     facts = one(run, game("guess", "grow", judge_memory_limit=64), GAME_LINKS)
     assert facts["judge"]["ended"] == "memory_limit"
     assert facts["judge"]["memory_kb"] >= 48 * 1024
     assert "stopped_by" not in facts["judge"]
-    assert facts["entrant"]["stopped_by"] == "judge"
-    assert facts["entrant"]["memory_kb"] < 48 * 1024
+    assert facts["contestant"]["stopped_by"] == "judge"
+    assert facts["contestant"]["memory_kb"] < 48 * 1024
 
 
-def test_a_judge_over_its_own_time_stops_the_entrant(run: Any) -> None:
+def test_a_judge_over_its_own_time_stops_the_contestant(run: Any) -> None:
     programs = game("sleep")
     programs["judge"] = Spec(PROGRAM, "spin", cpu_time_limit=0.5, manifest=NOTES)
     facts = one(run, programs, GAME_LINKS)
     assert facts["judge"]["ended"] == "time_limit"
     assert facts["judge"]["time_ms"] >= 500
-    assert facts["entrant"]["stopped_by"] == "judge"
+    assert facts["contestant"]["stopped_by"] == "judge"
 
 
 @pytest.mark.parametrize(
-    ("entrant", "judge"),
+    ("contestant", "judge"),
     [
         ("hang-up", "pipe"),
         ("hang-up-fail", "pipe"),
         ("hang-up-fail", "judge-pipe"),
     ],
 )
-def test_a_judge_killed_by_the_closed_pipe_ends_after_the_entrant(
-    run: Any, entrant: str, judge: str
+def test_a_judge_killed_by_the_closed_pipe_ends_after_the_contestant(
+    run: Any, contestant: str, judge: str
 ) -> None:
-    """A native judge writing to an entrant that has ended dies of `SIGPIPE`,
-    and only once interact has seen the entrant end: the fact that tells it
+    """A native judge writing to a contestant that has ended dies of `SIGPIPE`,
+    and only once interact has seen the contestant end: the fact that tells it
     from a judge that crashed on its own. A verdict written first is not
     read, as the judge did not finish."""
-    facts = one(run, game(entrant, judge), GAME_LINKS)
+    facts = one(run, game(contestant, judge), GAME_LINKS)
     assert facts["judge"]["ended"] == "crashed"
     assert facts["judge"]["signal"] == "SIGPIPE"
-    assert facts["judge"]["ended_at"] >= facts["entrant"]["ended_at"]
+    assert facts["judge"]["ended_at"] >= facts["contestant"]["ended_at"]
     assert "values" not in facts["judge"]
     assert (
         facts["judge"]["values_error"]
         == "it did not finish but crashed or exited with an error"
     )
-    assert facts["entrant"]["ended"] == (
-        "finished" if entrant == "hang-up" else "crashed"
+    assert facts["contestant"]["ended"] == (
+        "finished" if contestant == "hang-up" else "crashed"
     )
 
 
 @pytest.mark.parametrize(
-    ("entrant", "judge", "said"),
+    ("contestant", "judge", "said"),
     [
         ("hang-up", "pipe-python", None),
         ("guess", "farewell", None),
         ("guess", "farewell-native", "SIGPIPE"),
     ],
 )
-def test_a_judge_that_writes_to_an_entrant_that_left_ends_after_it(
-    run: Any, entrant: str, judge: str, said: str | None
+def test_a_judge_that_writes_to_a_contestant_that_left_ends_after_it(
+    run: Any, contestant: str, judge: str, said: str | None
 ) -> None:
-    """A Python judge writing to an entrant that has ended raises and exits
+    """A Python judge writing to a contestant that has ended raises and exits
     1, with no signal, and a native one dies of `SIGPIPE`; either ends after
-    the entrant and gives no values, though it wrote a verdict first."""
-    facts = one(run, game(entrant, judge), GAME_LINKS)
+    the contestant and gives no values, though it wrote a verdict first."""
+    facts = one(run, game(contestant, judge), GAME_LINKS)
     assert facts["judge"]["ended"] == "crashed"
     assert facts["judge"].get("signal") == said
-    assert facts["judge"]["ended_at"] >= facts["entrant"]["ended_at"]
+    assert facts["judge"]["ended_at"] >= facts["contestant"]["ended_at"]
     assert "values" not in facts["judge"]
     assert (
         facts["judge"]["values_error"]
         == "it did not finish but crashed or exited with an error"
     )
-    assert facts["entrant"]["ended"] == "finished"
+    assert facts["contestant"]["ended"] == "finished"
 
 
 @pytest.mark.parametrize("stops_others", [False, True])
 def test_a_program_stopped_gives_no_values(run: Any, stops_others: bool) -> None:
     """A judge that wrote a `wrong_answer` and waits is stopped for the
-    entrant's limit, whether or not it stops the others: it did not finish,
+    contestant's limit, whether or not it stops the others: it did not finish,
     so none of its values are read and `judge.values_error` says why, and
     the step still succeeds."""
-    programs = game("sleep", "judge-wait", entrant_time_limit=0.5)
+    programs = game("sleep", "judge-wait", contestant_time_limit=0.5)
     programs["judge"] = replace(programs["judge"], stops_others=stops_others)
     done = run([("main-1", programs, GAME_LINKS)])
     facts = done.facts("main-1")
     outputs = done.outputs["main-1"]
-    assert facts["entrant"]["ended"] == "time_limit"
-    assert facts["entrant"]["stopped_by"] == "wall_clock"
-    assert facts["judge"]["stopped_by"] == "entrant"
+    assert facts["contestant"]["ended"] == "time_limit"
+    assert facts["contestant"]["stopped_by"] == "wall_clock"
+    assert facts["judge"]["stopped_by"] == "contestant"
     assert "values" not in facts["judge"]
-    stopped = "it did not finish but was stopped when entrant ended"
+    stopped = "it did not finish but was stopped when contestant ended"
     assert facts["judge"]["values_error"] == stopped
     assert outputs["judge.values_error"] == stopped
     assert "judge.verdict" not in outputs
@@ -300,16 +302,16 @@ def test_a_program_stopped_gives_no_values(run: Any, stops_others: bool) -> None
 
 def test_a_program_that_never_flushes_ends_at_its_wall_clock(run: Any) -> None:
     """Two programs each waiting on the other use no CPU: the first wall
-    clock to run out, the entrant's, twice its time limit and a second,
+    clock to run out, the contestant's, twice its time limit and a second,
     ends it as a `time_limit`, stopped by the wall clock, and it stops the
     judge."""
-    facts = one(run, game("unflushed", entrant_time_limit=0.5), GAME_LINKS)
-    entrant = facts["entrant"]
-    assert entrant["ended"] == "time_limit"
-    assert entrant["stopped_by"] == "wall_clock"
-    assert entrant["time_ms"] < 500
-    assert 2000 <= entrant["ended_at"] < 4000
-    assert facts["judge"]["stopped_by"] == "entrant"
+    facts = one(run, game("unflushed", contestant_time_limit=0.5), GAME_LINKS)
+    contestant = facts["contestant"]
+    assert contestant["ended"] == "time_limit"
+    assert contestant["stopped_by"] == "wall_clock"
+    assert contestant["time_ms"] < 500
+    assert 2000 <= contestant["ended_at"] < 4000
+    assert facts["judge"]["stopped_by"] == "contestant"
     assert "values" not in facts["judge"]
 
 
@@ -724,8 +726,8 @@ def test_the_step_is_capped_at_the_memory_it_was_given(run: Any) -> None:
     box, is capped at the memory the planner gave the step, whatever its
     items need within it: steps side by side in one slot stay within what
     the planner gave each."""
-    one = {name: Spec(ENTRANT, "leave") for name in ("a", "b")}
-    two = {name: Spec(ENTRANT, "leave", memory_limit=96) for name in ("a", "b")}
+    one = {name: Spec(CONTESTANT, "leave") for name in ("a", "b")}
+    two = {name: Spec(CONTESTANT, "leave", memory_limit=96) for name in ("a", "b")}
     done = run([("main-1", one, []), ("main-2", two, [])])
     assert "error" not in done.document, done.document
     capped = (box.STEP_CGROUP / "memory.max").read_text()
@@ -917,7 +919,7 @@ def test_values_that_do_not_hold_are_that_programs_values_error(
     assert "values" not in facts["judge"]
     assert outputs["judge.values_error"] == fault
     assert "judge.message" not in outputs
-    assert "entrant.values_error" not in outputs
+    assert "contestant.values_error" not in outputs
     assert outputs["outcome"] == "finished"
 
 
@@ -1088,7 +1090,7 @@ def test_a_batch_of_more_programs_than_box_users_is_refused(
 ) -> None:
     monkeypatch.setenv(box.BOX_USERS_VARIABLE, "60000-60001")
     monkeypatch.setenv(box.STEP_MEMORY_VARIABLE, STEP_MEMORY_MB)
-    programs = {name: Spec(ENTRANT, "leave") for name in ("a", "b", "c")}
+    programs = {name: Spec(CONTESTANT, "leave") for name in ("a", "b", "c")}
     batch_inputs(tmp_path / "work", [("main-1", programs, [])])
     assert stepped(tmp_path / "work") == 0
     result = json.loads((tmp_path / "work" / "outputs.json").read_text())
@@ -1160,7 +1162,7 @@ def test_a_run_whose_programs_together_do_not_fit_runs_nothing(
     monkeypatch.setenv(box.BOX_USERS_VARIABLE, BOX_USERS)
     monkeypatch.setenv(box.STEP_MEMORY_VARIABLE, "1088")
     work = tmp_path / "work"
-    played = game("guess", entrant_memory_limit=512, judge_memory_limit=512)
+    played = game("guess", contestant_memory_limit=512, judge_memory_limit=512)
     batch_inputs(work, [("main-1", played, GAME_LINKS)])
     assert stepped(work) == 0
     result = json.loads((work / "outputs.json").read_text())

@@ -830,7 +830,7 @@ def test_two_programs_of_one_set_assemble_its_toolchain_once(
             inputs.Entry(
                 name, inputs.Source((root / name,), "python", None, locked(lock)), 64
             )
-            for name in ("entrant", "judge")
+            for name in ("contestant", "judge")
         ),
     )
     outputs = programs.run_batch(root, [item])[0]["outputs"]

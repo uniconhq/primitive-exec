@@ -2,8 +2,8 @@ jobs:
   grade:
     with:
       prefix: ''
-      code: '{"entrant": "code"}'
-      language: '{"entrant": "language"}'
+      code: '{"contestant": "code"}'
+      language: '{"contestant": "language"}'
       input: '{"task": ["/1.in"]}'
       answer: '{"task": ["/1.ans"]}'
       time_limit: '"2"'
