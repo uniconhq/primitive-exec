@@ -1164,7 +1164,8 @@ def test_the_log_is_cut_at_its_limit(compile_box: box.Box, copy: Path) -> None:
 
 
 def test_the_log_holds_no_nul(compile_box: box.Box, copy: Path) -> None:
-    """A compiler quotes the source, and forge keeps no text with a NUL."""
+    """A compiler quotes the source, and the backend keeps no text with a
+    NUL."""
     command = [PYTHON, "-c", "print('let a = \\0;')"]
     tool = build.run_tool(compile_box, command, copy, folder_for("python"), PLAIN, MB)
     assert tool.log == "let a = \N{REPLACEMENT CHARACTER};\n"
@@ -1287,8 +1288,8 @@ def test_a_program_whose_items_clash_is_a_compile_error(
 
 
 def test_a_build_given_alone_is_answered_alone(boxes: None, tmp_path: Path) -> None:
-    """A step forge does once gives no value per run, and exec answers with its
-    outputs alone."""
+    """A step the backend does once gives no value per run, and exec answers
+    with its outputs alone."""
     write_source(tmp_path / TASK / "1" / "source", "print(1)\n", "python")
     runs = [("alone", {"source": [Task("1/source/")], "language": "python"})]
     attach(tmp_path, runs)

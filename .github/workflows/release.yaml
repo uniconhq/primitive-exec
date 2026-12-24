@@ -15,7 +15,8 @@ env:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -26,7 +27,8 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # A release is what deploy pins, so it comes from the reviewed branch.
+      # A release is what unicon-platform pins, so it comes from the reviewed
+      # branch.
       - name: Check the tag is on main
         run: |
           if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
@@ -70,6 +72,7 @@ jobs:
           - runner: ubuntu-24.04-arm
             arch: arm64
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
     permissions:
       contents: read
     env:
@@ -99,7 +102,8 @@ jobs:
 
   publish:
     needs: image
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
       packages: write
     outputs:
@@ -115,9 +119,9 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Tagged with the release and never :latest. Deploy pins the image by
-      # digest, so a moving tag would only invite pulling something no stack
-      # was set up for.
+      # Tagged with the release and never :latest. unicon-platform pins the
+      # image by digest, so a moving tag would only invite pulling something
+      # no stack was set up for.
       - id: push
         name: Push both tested images under one tag and read its digest
         run: |
@@ -137,7 +141,8 @@ jobs:
 
   release:
     needs: publish
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
       contents: write
     steps:
@@ -145,8 +150,8 @@ jobs:
         with:
           persist-credentials: false
 
-      # The image by its release tag and digest, for deploy's own
-      # images.json to pin.
+      # The image by its release tag and digest, for unicon-platform's
+      # deploy/images.json to pin.
       - name: Write images.json
         env:
           DIGEST: ${{ needs.publish.outputs.digest }}
@@ -161,8 +166,9 @@ jobs:
           EOF
           cat images.json
 
-      # The image, by its tag and digest, is what deploy/images.json pins,
-      # and primitive.yaml at that tag what forge reads from it.
+      # The image, by its tag and digest, is what unicon-platform's
+      # deploy/images.json pins, and primitive.yaml at that tag what its
+      # backend reads from it.
       - uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
         # zizmor: ignore[superfluous-actions] one step writes the body and uploads the files
         with:

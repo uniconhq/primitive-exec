@@ -217,7 +217,8 @@ def logs(item: Item, built: dict[Source, Built]) -> dict[str, object]:
 def not_compiled(item: Item, built: dict[Source, Built]) -> dict[str, object]:
     """The outputs of an item when the batch ran nothing. Every item gives
     the same outcome, even a build item whose own source compiled, as the
-    declaration's `once` says, so forge reads the right one from any of them."""
+    declaration's `once` says, so the backend reads the right one from
+    any of them."""
     failed = any(each.outcome != "finished" for each in built.values())
     return logs(item, built) | {"outcome": "compile_error" if failed else "finished"}
 

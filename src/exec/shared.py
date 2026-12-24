@@ -15,10 +15,11 @@ KEPT_OVER_LIMIT = 1024 * 1024
 to see what it printed."""
 OUTBOX_FILES = 1000
 """The most files and folders the outboxes of a run hold together, shared
-equally between its programs: forge reads at most 1024 files of a run."""
+equally between its programs: the backend reads at most 1024 files of a
+run."""
 OUTBOX_PATH = 900
-"""The longest path in an outbox, in bytes: forge reads one of 1024, with
-`out/<item>/<program>/` before it."""
+"""The longest path in an outbox, in bytes: the backend reads one of 1024,
+with `out/<item>/<program>/` before it."""
 RUN_PATH = "/env/bin:/usr/local/bin:/usr/bin:/bin"
 FILE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
 """A name a data item is placed under in `/data`: never `.` or `..`, never
@@ -27,8 +28,8 @@ UNSAFE_CHARACTERS = frozenset('\\?#%:*"<>|[')
 
 
 def outbox_name_ok(name: str) -> bool:
-    """The rule forge holds an upload's name to (`filename_problem`), for a
-    name a folder lists: Linux has already kept it to one part of 1 to 255
+    """The rule the backend holds an upload's name to (`filename_problem`),
+    for a name a folder lists: Linux has already kept it to one part of 1 to 255
     bytes, and never `.` or `..`."""
     return (
         not any(

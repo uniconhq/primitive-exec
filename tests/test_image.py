@@ -174,7 +174,7 @@ def test_python_runs_reach_every_outcome(
 def test_a_run_given_alone_is_answered_alone(
     tmp_path: Path, run_image: RunImage, check: Check
 ) -> None:
-    """A step forge does once, such as a value's program, gives its
+    """A step the backend does once, such as a value's program, gives its
     inputs alone, not in a batch: the image runs them as one item and
     answers with its outputs alone, by the contract."""
     work = tmp_path / "work"

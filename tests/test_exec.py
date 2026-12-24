@@ -353,7 +353,7 @@ def test_one_program_item_is_read_as_a_list_of_one(tmp_path: Path) -> None:
 
 
 def test_inputs_given_alone_are_one_item(tmp_path: Path) -> None:
-    """A step forge does once gives its inputs alone, not per run:
+    """A step the backend does once gives its inputs alone, not per run:
     they are read as one item, marked to be answered alone."""
     write_step(tmp_path, batch_ports(tmp_path, "", [("main-1", "")]), batched=False)
     (read,) = prepared(tmp_path)
@@ -2064,10 +2064,10 @@ def test_an_outbox_holding_a_name_an_upload_refuses_is_over_its_cap(
     ],
     ids=["case", "folded", "folder", "stdout", "apart"],
 )
-def test_an_outbox_holding_two_files_forge_takes_for_one_is_over_its_cap(
+def test_an_outbox_holding_two_files_the_backend_takes_for_one_is_over_its_cap(
     tmp_path: Path, paths: list[str], fits: bool
 ) -> None:
-    """Forge takes two paths that differ only in case for one file."""
+    """The backend takes two paths that differ only in case for one file."""
     assert copies_whole(tmp_path, paths) is fits
 
 

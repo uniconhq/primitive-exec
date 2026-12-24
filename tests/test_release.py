@@ -1,4 +1,4 @@
-"""The `images.json` a release gives deploy, as `release.yaml` writes it."""
+"""The `images.json` a release gives unicon-platform, as `release.yaml` writes it."""
 
 import json
 import os
@@ -12,7 +12,9 @@ IMAGE = "ghcr.io/uniconhq/primitive-exec"
 DIGEST = "sha256:" + "a" * 64
 
 
-def test_a_release_names_its_image_exec_as_deploy_reads_it(tmp_path: Path) -> None:
+def test_a_release_names_its_image_exec_as_unicon_platform_reads_it(
+    tmp_path: Path,
+) -> None:
     steps = yaml.safe_load(RELEASE.read_text())["jobs"]["release"]["steps"]
     [write] = [step["run"] for step in steps if step.get("name") == "Write images.json"]
 

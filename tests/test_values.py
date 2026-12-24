@@ -1,5 +1,5 @@
 """What a step's job gives each port, read once as the step is laid out. The
-JSON is what forge writes (`tests/test_plan_values.py` in forge)."""
+JSON is what the backend writes (`tests/test_plan_values.py` there)."""
 
 import pytest
 

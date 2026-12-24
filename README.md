@@ -19,7 +19,7 @@ driver's libraries the machine's runner mounts. Before its box, exec fills
 the GPUs' free memory with zeros (`src/exec/gpu.py`), so it reads nothing
 an earlier program left there. A program that asks for none never sees a
 GPU. `gpus` and `gpu_memory` also raise the step's `gpus` and
-`gpu_memory_mb` limits, which forge asks machines for.
+`gpu_memory_mb` limits, which Unicon's backend asks machines for.
 
 In the `programs` form, a link `a -> b` is a pipe: `a` writes the file
 `/pipes/to_b` and `b` reads `/pipes/from_a`. A link is never a standard
@@ -30,7 +30,7 @@ left and then the end, and writing fails, as on any pipe.
 exec reports facts, never a verdict. A program's `ended` is `finished`,
 `time_limit`, `memory_limit`, `output_limit` or `crashed`, and exec gives
 its time and memory too; nothing runs on `compile_error`. A step's
-`outcome` is what forge reads: `finished`, `unfinished` (the `one`
+`outcome` is what the backend reads: `finished`, `unfinished` (the `one`
 form's program did not finish) or `compile_error`.
 
 Every program gets an empty, writable outbox, `/box/out`. Its `output` is
@@ -40,8 +40,8 @@ left out. Each program may print and leave 32 MB, or less in a step of many
 runs, whose programs share 1,536 MB equally. A run's programs may leave
 1000 files and folders, each an equal share of them. Over that it
 ends `output_limit`, and only the first 1 MB of `stdout` is kept; the same
-goes for one that leaves something forge would refuse as an upload: a name
-with a `:` or a line break in it (`outbox_name_ok` in
+goes for one that leaves something the backend would refuse as an upload: a
+name with a `:` or a line break in it (`outbox_name_ok` in
 `src/exec/shared.py`), a path over 900 bytes, or two files whose paths
 differ only in case.
 
@@ -72,11 +72,11 @@ What is here:
   a step from the job's environment.
 - `src/box-launch.c`: the box launcher every program starts through.
 - `Dockerfile`: the image, `ghcr.io/uniconhq/primitive-exec`.
-- `primitive.yaml`: the declaration forge reads to check workflows, from
-  this image, which deploy mounts beside it. Its `languages` are written
-  from the recipes by `scripts/write_languages.py`.
+- `primitive.yaml`: the declaration the backend reads to check workflows. A
+  site copies it out of this image. Its `languages` are written from the
+  recipes by `scripts/write_languages.py`.
 - `contract/`: the jobs exec runs and what it writes in `outputs.json`,
-  which forge is held to (see below).
+  which the backend is held to (see below).
 - `tests/`: unit tests, and image tests that run the image on Docker.
 
 ## Running it locally
@@ -115,8 +115,9 @@ docker build -t primitive-exec:test .
 CI (`.github/workflows/ci.yaml`) runs on pushes to `main` and on pull
 requests: the checks above, and the image tests on x86_64 and arm64.
 
-To release, bump `version` in `pyproject.toml`, merge to `main`, and push a
-tag such as `v5.0.1`. The tag runs `.github/workflows/release.yaml`, which:
+To release, bump `version` in `pyproject.toml`, run `uv lock`, merge to
+`main`, and push a tag such as `v5.0.1`. The tag runs
+`.github/workflows/release.yaml`, which:
 
 - refuses a tag that is not on `main` or does not match `pyproject.toml`;
 - runs the same checks as CI, the image tests natively on x86_64 and arm64;
@@ -125,42 +126,44 @@ tag such as `v5.0.1`. The tag runs `.github/workflows/release.yaml`, which:
 - makes a GitHub release with `images.json` (the image by tag and digest)
   and `primitive.yaml`.
 
-Then pin that image in the deploy repo's `images.json`.
+Then name that image as `exec` in `deploy/images.json` of
+[unicon-platform](https://github.com/uniconhq/unicon-platform).
 
-## What other repos use
+## What unicon-platform uses
 
-These are all another repo may read; the rest is free to change. Nothing
-here reads another repo. Forge's tests compare forge with each of the first
-five, so change one here first and then forge, on a branch of the same name.
+These are all it may read; the rest is free to change. Nothing here reads
+another repo. The backend's tests compare it with each of the first five, so
+change one here first and then the backend, on a branch of the same name.
 
-- `primitive.yaml`: the ports, limits and languages. Forge reads it when it
-  starts.
+- `primitive.yaml`: the ports, limits and languages. The backend reads it
+  when it starts.
 - `contract/jobs/`: the jobs exec is tested on, with only what reaches exec:
-  its own step, the lines run in its image, and what a call passes on. Forge
-  writes each of these into its own jobs.
+  its own step, the lines run in its image, and what a call passes on. The
+  backend writes each of these into its own jobs.
 - `contract/outputs.schema.json`: the shape of `outputs.json`, which the
   image tests hold exec to.
 - `read_manifest`, `own_names`, `VALUE_NAME`, `VALUE_KEYS` and
   `Item.output_limit` in `exec.inputs`: how exec reads a `program.yaml` and
-  shares a step's output, which forge works out too.
+  shares a step's output, which the backend works out too.
 - `read` in `exec.values`, and the kinds it gives: how exec reads what a job
-  gives each input, which forge writes.
-- The image, which deploy runs and builds its one-container grading machine
-  on, and a release's `images.json`, which deploy pins it by.
+  gives each input, which the backend writes.
+- The image, which a site runs and the Standard grading machine is built on,
+  and a release's `images.json`, which `deploy/images.json` there names it by.
 - `box-namespace <command>` and `exec --self-test` in the image, below.
 
 ## Before you change things
 
 - A language is its one recipe in `src/exec/compile/recipes.py`: its name,
   toolchain, versions, memory, compile and run. After a change there, run
-  `PYTHONPATH=src uv run scripts/write_languages.py`. Forge needs no change,
-  unless the language's packages come from somewhere new.
+  `PYTHONPATH=src uv run scripts/write_languages.py`. The backend needs no
+  change, unless the language's packages come from somewhere new.
 - A language that was in a release stays in `primitive.yaml` under the same
   name: a contest that uses one exec has dropped can no longer be opened.
-- Forge reads exec's ports from the `primitive.yaml` in the image it grades
-  with. A change to the ports needs a new major.
-- `primitive.yaml` names no image. Deploy picks it, and forge gives its name
-  to each job. A runner's labels say whose machine it is and what it has.
+- The backend reads exec's ports from the `primitive.yaml` in the image it
+  grades with. A change to the ports needs a new major.
+- `primitive.yaml` names no image. unicon-platform's `deploy/images.json`
+  picks it, and the backend gives its name to each job. A runner's labels say
+  whose machine it is and what it has.
 - exec refuses to start under root Docker, and needs `UNICON_BOX_USERS`
   and `UNICON_STEP_MEMORY_MB`. A dev stack sets `UNICON_DEV_ROOT_DOCKER=1`;
   a grading machine never does.

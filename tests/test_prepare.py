@@ -303,7 +303,7 @@ def test_a_later_step_takes_its_typed_values_files_and_manifest(
     }
 
 
-def test_a_manifest_is_read_as_forge_reads_it(
+def test_a_manifest_is_read_as_the_backend_reads_it(
     work: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     write(
@@ -417,8 +417,8 @@ def test_a_run_whose_earlier_step_gave_a_values_error_is_left_out(
     work: Path, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
     """A run goes on only past an item that finished with no
-    `values_error`, a program's in the `programs` form too, as forge stops
-    it."""
+    `values_error`, a program's in the `programs` form too, as the
+    backend stops it."""
     outputs = {
         "outcome": "finished",
         name: "its score is missing",

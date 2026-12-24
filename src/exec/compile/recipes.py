@@ -2,7 +2,7 @@
 one place a language is written: its name, its toolchain and what a task may
 ask of it, its sources, the compile, the program's format, the run command,
 and the environment and box limits of both. `scripts/write_languages.py`
-copies what forge reads of each into `primitive.yaml`."""
+copies what the backend reads of each into `primitive.yaml`."""
 
 import zipfile
 from collections.abc import Callable, Mapping

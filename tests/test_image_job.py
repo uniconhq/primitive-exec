@@ -67,7 +67,8 @@ def test_a_workflows_large_files_are_smudged_as_the_job_does(image: str) -> None
 
 
 @pytest.mark.skipif(
-    UNPRIVILEGED, reason="there the runner is in the container, as tested in deploy"
+    UNPRIVILEGED,
+    reason="there the runner is in the container, as unicon-platform tests",
 )
 def test_a_step_job_lays_out_its_step_from_its_environment_and_runs_it(
     tmp_path: Path, image: str, through: list[str], environment_cache: str

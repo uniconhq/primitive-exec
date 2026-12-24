@@ -214,8 +214,8 @@ def run_tool(
 ) -> Tool:
     """Run a compiler in the compile box. Its log is kept up to `LOG_LIMIT`
     bytes; the rest is read and counted, so the compiler never waits on a
-    full pipe. No text forge keeps may hold a NUL, which a compiler quoting
-    the source may print.
+    full pipe. No text the backend keeps may hold a NUL, which a compiler
+    quoting the source may print.
     """
     env = {"PATH": RUN_PATH, "HOME": "/tmp", "TMPDIR": "/tmp", "LANG": "C.UTF-8"}
     command = Command(

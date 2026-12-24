@@ -15,8 +15,8 @@ from exec.compile.recipes import LANGUAGES
 from exec.shared import FILE_NAME, PrimitiveError, form
 
 RUN_ID = re.compile(r"[A-Za-z0-9_-]+")
-"""A run's id, which only forge knows the meaning of. An item's output
-goes under its place in the batch, not its id."""
+"""A run's id, which only the backend knows the meaning of. An item's
+output goes under its place in the batch, not its id."""
 ALONE_RUN = "alone"
 """The run a step done once, not per run, is read as."""
 VALUE_NAME = re.compile(r"[a-z][a-z0-9_]{0,63}")
@@ -43,8 +43,8 @@ def own_names(several: bool) -> frozenset[str]:
 @dataclass(frozen=True)
 class Declared:
     """One value a manifest declares; bounds are inclusive. Which way is
-    better and each word's colour are forge's to check and carry, not
-    exec's.
+    better and each word's colour are the backend's to check and carry,
+    not exec's.
     """
 
     kind: str
@@ -235,8 +235,8 @@ def read_source(inputs: dict[str, Any], program: list[Path], what: str) -> Sourc
 
 
 class Core(yaml.SafeLoader):
-    """YAML 1.2's core schema, as forge reads a manifest
-    (`forge/domain/yaml_models.py`): no `yes` or `on`, no `1_000`, and
+    """YAML 1.2's core schema, as the backend reads a manifest
+    (`unicon/domain/yaml_models.py` there): no `yes` or `on`, no `1_000`, and
     `010` is ten. A number is read as the exact decimal it is written as."""
 
     yaml_implicit_resolvers: dict[Any, Any] = {}  # noqa: RUF012
@@ -273,8 +273,8 @@ Core.add_constructor("tag:yaml.org,2002:float", Core.construct_core_float)
 
 
 def read_manifest(path: Path, what: str, own: frozenset[str]) -> dict[str, Declared]:
-    """Read a manifest, the values a program declares. Forge checks it
-    at the save; exec checks again what it relies on.
+    """Read a manifest, the values a program declares. The backend
+    checks it at the save; exec checks again what it relies on.
     """
     try:
         document = yaml.load(path.read_text(encoding="utf-8"), Loader=Core)

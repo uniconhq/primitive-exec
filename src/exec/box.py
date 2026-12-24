@@ -527,9 +527,9 @@ def box_users() -> range:
 
 
 def step_memory_kb() -> int:
-    """The step's memory, from `UNICON_STEP_MEMORY_MB`, which forge's
-    planner gave the step. The step is capped at it; exec does not work it
-    out again."""
+    """The step's memory, from `UNICON_STEP_MEMORY_MB`, which the
+    backend's planner gave the step. The step is capped at it; exec does not
+    work it out again."""
     text = os.environ.get(STEP_MEMORY_VARIABLE)
     if text is None:
         raise PrimitiveError(

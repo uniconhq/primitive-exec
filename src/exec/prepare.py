@@ -259,8 +259,8 @@ class Step:
     def output(self, step: str, name: str, kind: str, run: str | None) -> Any:
         """An earlier step's output for `run`, none when that step finished
         without it. `StoppedError` when that step left the run out, or its
-        item did not finish or gave a `values_error` for any program, as forge
-        stops a run."""
+        item did not finish or gave a `values_error` for any program, as the
+        backend stops a run."""
         document = self.outputs_of(step)
         if document is None:
             raise StoppedError

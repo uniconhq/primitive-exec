@@ -139,8 +139,8 @@ def read_capped(descriptor: int, limit: int) -> bytes:
 
 
 def value_text(name: str, content: bytes) -> str:
-    """No text forge keeps may hold a NUL. Trailing newlines are left
-    off, as `echo` and `print` add one."""
+    """No text the backend keeps may hold a NUL. Trailing newlines are
+    left off, as `echo` and `print` add one."""
     try:
         text = content.decode("utf-8")
     except UnicodeDecodeError:
@@ -221,7 +221,8 @@ def copy_outbox(outbox: Path, target: Path, room: int, files: int) -> bool:
 
 def copied_whole(top: int, target: Path, room: int, files: int) -> bool:
     """Copy the folder open at `top` until something does not fit. Two files
-    whose paths differ only in case do not: forge takes them for one."""
+    whose paths differ only in case do not: the backend takes them for
+    one."""
     pending = [(top, target)]
     entries = 0
     taken = {STDOUT}

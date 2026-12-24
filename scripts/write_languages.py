@@ -11,7 +11,7 @@ from exec.compile.recipes import RECIPES
 
 DECLARATION = Path(__file__).resolve().parents[1] / "primitive.yaml"
 FACTS = "name uses tool tool_name versions editions companion packages memory_mb"
-"""What forge reads of a recipe, each left out where it has none."""
+"""What the backend reads of a recipe, each left out where it has none."""
 
 
 def written(declaration: str) -> str:

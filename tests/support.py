@@ -24,7 +24,7 @@ USERNS = Path(__file__).resolve().parent / "userns.py"
 RUN_DOCUMENT = Path(__file__).resolve().parent / "run_document.py"
 ENV = "env.json"
 """The job's environment a test writes in its step folder: `RUNS`, `TYPES`
-and each `PORT_<port>`, as forge gives exec."""
+and each `PORT_<port>`, as the backend gives exec."""
 TASK = "in/task"
 """The task's checkout, where a test puts every file it gives exec."""
 STORE = "server/unicon/packages.git/info/lfs/objects"
@@ -129,8 +129,8 @@ def prepared(work: Path) -> list[Any]:
 
 
 def port_types() -> dict[str, Any]:
-    """Each port's type, as forge gives exec in `TYPES`: every form's ports
-    as one set, a programs port's by each program's input."""
+    """Each port's type, as the backend gives exec in `TYPES`: every form's
+    ports as one set, a programs port's by each program's input."""
     document = yaml.safe_load((ROOT / "primitive.yaml").read_text())
     found: dict[str, Any] = {}
     for each in document["forms"].values():
@@ -158,7 +158,8 @@ def leaves(value: Any, path: tuple[str, ...] = ()) -> list[tuple[tuple[str, ...]
 
 
 def text_of(value: Any) -> Any:
-    """A value as forge writes it: a scalar as text, links as they are."""
+    """A value as the backend writes it: a scalar as text, links as they
+    are."""
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, int | float):

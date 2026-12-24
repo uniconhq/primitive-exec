@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "outputs.json",
-  "description": "What exec writes in outputs.json. Forge reads it, and its tests compare this with the rules it reads it by.",
+  "description": "What exec writes in outputs.json. Unicon's backend reads it, and its tests compare this with the rules it reads it by.",
   "type": "object",
   "required": [
     "schema_version"
