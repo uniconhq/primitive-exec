@@ -103,6 +103,10 @@ forms:
         type: text
         once: true
         description: What the compiler printed, up to 64 KB.
+      stderr:
+        type: text
+        optional: true
+        description: The last 4 KB of what the program wrote to standard error, such as why it crashed; it can hold anything the program could read, so show it to contestants only for runs whose data they may see.
       outcome:
         type: outcome
         description: Whether the program finished cleanly within its limits, did not (ended says how), or its source did not compile, so nothing ran.
@@ -227,6 +231,10 @@ forms:
             type: text
             once: true
             description: What the compiler printed for the program, up to 64 KB.
+          stderr:
+            type: text
+            optional: true
+            description: The last 4 KB of what the program wrote to standard error, such as why it crashed; it can hold anything the program could read, so show it to contestants only for runs whose data they may see.
           facts:
             type: file
             description: The program's facts and the values it wrote, as one JSON file, for a verdict script to read.

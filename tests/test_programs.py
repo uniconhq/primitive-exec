@@ -25,6 +25,7 @@ import pytest
 from exec import box, inputs, programs, report, shared
 from exec.compile import cache
 from exec.compile.environment import LockedSet
+from exec.tail import Tail
 from support import (
     BOX_USERS,
     CACHE_CAP_BYTES,
@@ -374,6 +375,53 @@ def test_stops_others_stops_them_however_it_ends(run: Any) -> None:
     assert facts["b"]["ended_at"] < 2000
 
 
+COMPLAINING = """
+import sys, time
+words = open("/data/args").read().split()
+if words[0] == "flood":
+    while True:
+        sys.stderr.write("flood " * 10_000)
+for link in words[1:]:
+    print(words[0], file=open(f"/pipes/to_{link}", "w"))
+    open(f"/pipes/from_{link}").readline()
+print("this is", words[0], file=sys.stderr)
+sys.exit(words[0] == "bad")
+"""
+
+
+def test_each_linked_program_has_its_own_standard_error(run: Any) -> None:
+    """Each program's is an output of its own, and never among its facts,
+    which a verdict script reads and a workflow may show."""
+    programs = {
+        "good": Spec(COMPLAINING, "good bad"),
+        "bad": Spec(COMPLAINING, "bad good"),
+        "still": program("leave"),
+    }
+    done = run([("main-1", programs, ["good -> bad", "bad -> good"])])
+    outputs = done.outputs["main-1"]
+    assert outputs["good.stderr"] == "this is good\n"
+    assert outputs["bad.stderr"] == "this is bad\n"
+    assert "still.stderr" not in outputs
+    assert (outputs["good.ended"], outputs["bad.ended"]) == ("finished", "crashed")
+    assert all("stderr" not in facts for facts in done.facts("main-1").values())
+
+
+def test_a_linked_program_that_floods_its_standard_error_stops_at_its_time(
+    run: Any,
+) -> None:
+    programs = {
+        "loud": Spec(COMPLAINING, "flood", cpu_time_limit=0.5),
+        "other": program("sleep", cpu_time_limit=5),
+    }
+    outputs = run([("main-1", programs, [])]).outputs["main-1"]
+    assert outputs["loud.ended"] == "time_limit"
+    assert outputs["loud.stderr"].endswith(
+        ("flood ", "flood", "f", "fl", "flo", "floo")
+    )
+    assert outputs["other.stopped_by"] == "loud"
+    assert "other.stderr" not in outputs
+
+
 def test_a_program_stopped_while_its_box_starts_is_stopped(tmp_path: Path) -> None:
     """isolate 2.7 says this when a stop reaches it as it waits for its box."""
     (tmp_path / "meta").write_text(
@@ -381,7 +429,6 @@ def test_a_program_stopped_while_its_box_starts_is_stopped(tmp_path: Path) -> No
         "message:Proxy failed before it passed box_pid: Interrupted system call\n"
         "killed:1\n"
     )
-    (tmp_path / "errors").touch()
 
     def stopping() -> box.Program:
         keeper = SimpleNamespace(
@@ -390,7 +437,10 @@ def test_a_program_stopped_while_its_box_starts_is_stopped(tmp_path: Path) -> No
             send_signal=lambda _: None,
             wait=lambda: 2,
         )
-        return box.Program(keeper, -1, tmp_path, "the program b")  # type: ignore[arg-type]
+        reading, writing = os.pipe()
+        os.close(writing)
+        errors = Tail(reading)
+        return box.Program(keeper, -1, errors, tmp_path, "the program b")  # type: ignore[arg-type]
 
     with pytest.raises(shared.PrimitiveError, match="could not run the program b"):
         stopping().wait()
@@ -970,7 +1020,13 @@ def test_a_program_that_did_not_finish_gives_why_not_its_values(run: Any) -> Non
 
 def test_the_declaration_names_every_fact() -> None:
     port = declaration("programs")["inputs"]["programs"]
-    assert tuple(port["outputs"]) == ("output", *programs.FACTS, "log", "facts")
+    assert tuple(port["outputs"]) == (
+        "output",
+        *programs.FACTS,
+        "log",
+        "stderr",
+        "facts",
+    )
     assert port["outputs"]["log"]["once"] is True
     ended = port["outputs"]["ended"]
     assert ended["type"] == "outcome"

@@ -22,6 +22,7 @@ from typing import IO, Literal
 from exec.compile.recipes import Recipe
 from exec.inputs import Entry
 from exec.shared import PrimitiveError, form
+from exec.tail import Tail
 
 DATA_MODE = 0o444
 DATA = "/data"
@@ -104,6 +105,9 @@ BOX_INODES = 60_000
 several times what making them did, on no run's clock, so a run that fills
 them is stopped for its memory, which every entry in a tmpfs takes."""
 BOX_ERROR_LIMIT = 4096
+ERRORS_MODE = 0o002
+"""A box's standard error is a pipe of root's, which its program may open
+again to write, as `/dev/stderr`."""
 ISOLATE_STACK = 256 * 1024 * 1024
 ISOLATE_OPEN_FILES = BOX_INODES + 1024
 """The stack and open files isolate needs: after a run it gives the box's
@@ -150,7 +154,8 @@ class Shown:
 @dataclass(frozen=True)
 class Command:
     """`pipes` are descriptors the program inherits by number. `one_log` puts
-    its standard error in its standard output; otherwise it goes nowhere."""
+    its standard error in its standard output; otherwise its end is kept
+    apart (`Box.stderr`)."""
 
     run: list[str]
     env: Mapping[str, str]
@@ -185,12 +190,18 @@ class Program:
     a poll when the box may have emptied, which is sooner."""
 
     def __init__(
-        self, keeper: subprocess.Popen[bytes], events: int, scratch: Path, what: str
+        self,
+        keeper: subprocess.Popen[bytes],
+        events: int,
+        errors: Tail,
+        scratch: Path,
+        what: str,
     ) -> None:
         assert keeper.stdout is not None
         self.stdout: IO[bytes] = keeper.stdout
         self.exited = os.pidfd_open(keeper.pid)
         self.events = events
+        self.errors = errors
         self._keeper = keeper
         self._scratch = scratch
         self._what = what
@@ -228,7 +239,7 @@ class Program:
         waited = message.endswith(os.strerror(errno.EINTR))
         if self._asked and (waited or (code == -signal.SIGTERM and not found)):
             return Run(-signal.SIGKILL, interrupted=True)
-        check_isolate(code, found, self._scratch / "errors", self._what)
+        check_isolate(code, found, self.errors, self._what)
         interrupted = self._asked and message == INTERRUPTED
         over_time: Literal["cpu", "wall"] | None = None
         if found.get("status") == "TO":
@@ -260,28 +271,38 @@ class Box:
 
     def start(self, command: Command, what: str) -> Program:
         """Start `command`; `what` names it in an error of isolate's."""
-        meta, errors = self._scratch / "meta", self._scratch / "errors"
+        meta = self._scratch / "meta"
         # Read once, so it wakes a poll only on a change.
         populated(self._events)
+        reading, writing = os.pipe()
         try:
-            with errors.open("wb") as stderr:
-                keeper = subprocess.Popen(
-                    isolate_command(self.number, meta, command),
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.PIPE,
-                    stderr=stderr,
-                    pass_fds=command.pipes,
-                )
+            os.fchmod(writing, ERRORS_MODE)
+            keeper = subprocess.Popen(
+                isolate_command(self.number, meta, command),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=writing,
+                pass_fds=command.pipes,
+            )
         except OSError as error:
+            os.close(reading)
             raise PrimitiveError(
                 f"isolate could not be started: {error.strerror}"
             ) from error
-        self._program = Program(keeper, self._events, self._scratch, what)
+        finally:
+            os.close(writing)
+        errors = Tail(reading)
+        self._program = Program(keeper, self._events, errors, self._scratch, what)
         return self._program
 
     def full(self) -> bool:
         """Whether the program left its box no file or folder to give."""
         return os.statvfs(self.folder).f_ffree == 0
+
+    def stderr(self) -> str:
+        """The end of what the program wrote to standard error, once it has
+        ended."""
+        return "" if self._program is None else self._program.errors.text()
 
     def close(self) -> None:
         if self._program is not None:
@@ -440,12 +461,13 @@ def isolate_command(number: int, meta: Path, command: Command) -> list[str]:
         f"--chdir={command.start_in}",
         # Without it isolate removes the links and pipes a program left.
         *([] if command.one_log else ["--special-files"]),
-        "--stderr-to-stdout" if command.one_log else "--stderr=/dev/null",
+        *(["--stderr-to-stdout"] if command.one_log else []),
         *(["--inherit-fds"] if command.pipes else []),
         *(f"--env={name}={value}" for name, value in env.items()),
         "--run",
         "--",
         LAUNCHER,
+        *([] if command.one_log else ["--quiet"]),
         *command.run,
     ]
 
@@ -461,10 +483,13 @@ def isolate_said(code: int, said: str | bytes) -> str:
     return f"it exited with code {code} and said nothing"
 
 
-def check_isolate(code: int, found: dict[str, str], errors: Path, what: str) -> None:
-    """Refuse the step when isolate itself failed to run `what`."""
+def check_isolate(code: int, found: dict[str, str], errors: Tail, what: str) -> None:
+    """Refuse the step when isolate itself failed to run `what`. isolate
+    shares its standard error with the program, but its meta file has its
+    message once it has read where that is: with none there and an exit of
+    its own, no program has run to write anything."""
     if code not in (0, 1) or found.get("status") == "XX":
-        said = found.get("message") or errors.read_bytes()
+        said = found.get("message") or (errors.text() if code >= 0 else "")
         raise PrimitiveError(
             f"isolate could not run {what}: {isolate_said(code, said)}"
         )
@@ -575,10 +600,10 @@ def set_up_step(users: range, memory_kb: int) -> None:
 
 
 def check_launcher() -> None:
-    """Run `LAUNCHER --self-test` once in box 0. A run's box sends its
-    standard error nowhere, so a launcher that could not set its filter up
-    would end every run as the program's `crashed`; here it is an error of
-    the step, with what the launcher said."""
+    """Run `LAUNCHER --self-test` once in box 0. In a run's box it says
+    nothing, so a launcher that could not set its filter up would end every
+    run as the program's `crashed`; here it is an error of the step, with
+    what the launcher said."""
     command = Command(
         run=["--self-test"],
         env={},

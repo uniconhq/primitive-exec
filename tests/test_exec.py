@@ -30,6 +30,7 @@ from exec import box, inputs, programs, report, shared
 from exec.compile import cache, recipes
 from exec.compile.build import Built
 from exec.compile.environment import LockedSet, Toolchain
+from exec.tail import Tail
 from support import (
     BOX_USERS,
     CACHE_CAP_BYTES,
@@ -1353,6 +1354,188 @@ def test_a_box_cannot_open_a_block_device(run: Any, tmp_path: Path) -> None:
         "'urandom', 'zero']"
     )
     assert lines[1:] == [f"refused {path} {errno.ENOENT}" for path in paths.split()]
+
+
+COMPLAINER = r"""
+import ctypes, os, signal, subprocess, sys, threading, time
+case = open("/data/input").read().strip()
+sys.stdout.write("printed\n")
+sys.stdout.flush()
+if case == "input":
+    input()
+elif case == "warn":
+    print("a warning", file=sys.stderr)
+elif case == "flood":
+    block = b"x" * (1 << 20)
+    for _ in range(1024):
+        os.write(2, block)
+    os.write(2, b"\nthe last line\n")
+elif case == "endless":
+    while True:
+        os.write(2, b"again and again\n")
+elif case == "close":
+    os.close(2)
+    time.sleep(0.05)
+elif case == "close-and-go-on":
+    os.write(2, b"before\n")
+    os.close(2)
+    os.write(1, b"x" * 200_000)
+elif case == "threads":
+    def shout(name):
+        for _ in range(2000):
+            os.write(2, b"%d\n" % name)
+    several = [threading.Thread(target=shout, args=(each,)) for each in range(8)]
+    for each in several:
+        each.start()
+    for each in several:
+        each.join()
+    os.write(2, b"all done\n")
+elif case == "children":
+    for name in range(4):
+        subprocess.run(["/bin/sh", "-c", f"echo child {name} >&2"])
+elif case == "left-behind":
+    if os.fork() == 0:
+        while True:
+            os.write(2, b"still here\n")
+            time.sleep(0.01)
+    time.sleep(0.05)
+elif case == "segfault":
+    os.write(2, b"about to\n")
+    ctypes.string_at(0)
+elif case == "bytes":
+    os.write(2, b"\xff\x00\x1b[2J ok\n")
+elif case == "reopen":
+    with open("/dev/stderr", "w") as again:
+        print("by its path", file=again)
+elif case == "both":
+    os.write(2, b"x" * 100_000)
+    while True:
+        os.write(1, b"y" * 65536)
+"""
+
+
+@pytest.fixture
+def complain(boxes: None, tmp_path: Path) -> Any:
+    def batch(*cases: str, **options: Any) -> dict[str, dict[str, Any]]:
+        work = tmp_path / "work"
+        batch_inputs(work, COMPLAINER, [(each, each) for each in cases], **options)
+        assert stepped(work) == 0
+        document = json.loads((work / "outputs.json").read_text(encoding="utf-8"))
+        assert "error" not in document, document
+        for outputs in by_run(document).values():
+            assert printed(work, outputs).startswith("printed\n")
+        return by_run(document)
+
+    return batch
+
+
+def test_what_a_program_wrote_to_standard_error_is_an_output(complain: Any) -> None:
+    """Whether it crashed or not, and none when it wrote nothing. Only what
+    the program itself wrote is there, and none of it in the compile log."""
+    outputs = complain("input", "warn", "close")
+    crashed = outputs["input"]
+    assert crashed["ended"] == "crashed"
+    assert crashed["stderr"] == (
+        "Traceback (most recent call last):\n"
+        '  File "/box/program/main.py", line 7, in <module>\n'
+        "    input()\n"
+        "    ~~~~~^^\n"
+        "EOFError: EOF when reading a line\n"
+    )
+    assert (outputs["warn"]["ended"], outputs["warn"]["stderr"]) == (
+        "finished",
+        "a warning\n",
+    )
+    assert outputs["close"]["ended"] == "finished"
+    assert "stderr" not in outputs["close"]
+    assert {each["log"] for each in outputs.values()} == {""}
+
+
+def test_a_flood_of_standard_error_costs_a_program_nothing_but_its_time(
+    complain: Any,
+) -> None:
+    """1 GB is read as it comes: it fills no pipe, disk or memory, counts
+    toward no output limit, and ends as the program does."""
+    outputs = complain("warn", "flood")
+    quiet, flood = outputs["warn"], outputs["flood"]
+    assert flood["ended"] == "finished"
+    assert flood["stderr"].startswith("[the start was cut: ")
+    assert flood["stderr"].endswith("x\nthe last line\n")
+    assert len(flood["stderr"]) < 4200
+    # What is in the pipe, 64 KB and what the kernel is yet to count as freed,
+    # is charged to the program.
+    assert flood["memory_kb"] - quiet["memory_kb"] < 8192
+
+
+def test_the_time_limit_holds_while_a_program_writes(complain: Any) -> None:
+    outputs = complain("endless", cpu_time_limit=0.5)["endless"]
+    assert outputs["ended"] == "time_limit"
+    assert 500 <= outputs["time_ms"] < 900
+    assert outputs["stderr"].endswith("n\n")
+
+
+def test_the_output_limit_holds_whatever_went_to_standard_error(complain: Any) -> None:
+    outputs = complain("both", cpu_time_limit=5)["both"]
+    assert outputs["ended"] == "output_limit"
+    assert outputs["stderr"].startswith("[the start was cut: 9")
+    assert outputs["stderr"].endswith("BrokenPipeError: [Errno 32] Broken pipe\n")
+
+
+def test_standard_error_from_threads_children_and_what_is_left_behind(
+    complain: Any,
+) -> None:
+    """A child still writing when the program ends does not keep the run."""
+    outputs = complain("threads", "children", "left-behind", "close-and-go-on")
+    assert {each["ended"] for each in outputs.values()} == {"finished"}
+    assert outputs["threads"]["stderr"].endswith("\nall done\n")
+    assert outputs["children"]["stderr"] == "".join(f"child {n}\n" for n in range(4))
+    assert outputs["left-behind"]["stderr"].startswith("still here\n")
+    assert outputs["left-behind"]["wall_time_ms"] < 2000
+    assert outputs["close-and-go-on"]["stderr"] == "before\n"
+
+
+def test_standard_error_of_a_signal_and_of_bytes_that_are_no_text(
+    complain: Any,
+) -> None:
+    outputs = complain("segfault", "bytes", "reopen")
+    assert outputs["segfault"]["ended"] == "crashed"
+    assert outputs["segfault"]["stderr"] == "about to\n"
+    assert outputs["bytes"]["stderr"] == "\ufffd\ufffd\ufffd[2J ok\n"
+    assert outputs["reopen"]["stderr"] == "by its path\n"
+
+
+def test_a_program_that_cannot_start_says_nothing_of_the_launchers(
+    boxes: None,
+) -> None:
+    """The launcher starts every program, so its words would read as the
+    program's own; the compiler's go in the log, where they help."""
+    box.set_up_step(box.box_users(), box.step_memory_kb())
+    limits = box.Limits(cpu=5, wall=5, memory_kb=64 * 1024, processes=4)
+    for one_log, said in ((False, b""), (True, b"box-launch: /none: No such file")):
+        command = box.Command(["/none"], {}, limits, "/box", one_log=one_log)
+        with box.fresh_box(0, 64 * 1024) as made:
+            program = made.start(command, "nothing")
+            assert program.stdout.read().startswith(said)
+            assert program.wait().returncode == 127
+            assert made.stderr() == ""
+
+
+def test_isolates_own_error_is_the_steps_and_never_a_programs_words(
+    boxes: None, tmp_path: Path
+) -> None:
+    """isolate shares its standard error with the program, so what is there is
+    taken for isolate's only when no program can have run."""
+    reading, writing = os.pipe()
+    os.write(writing, b"the hidden answer")
+    os.close(writing)
+    keeper: Any = subprocess.Popen(["sleep", "60"], stdout=subprocess.PIPE)
+    program = box.Program(keeper, -1, Tail(reading), tmp_path, "the program")
+    keeper.kill()
+    with pytest.raises(shared.PrimitiveError) as raised:
+        program.wait()
+    assert str(raised.value) == (
+        "isolate could not run the program: it was killed by signal 9 and said nothing"
+    )
 
 
 @pytest.mark.parametrize("folder", [".", "/tmp", "/dev/shm"])

@@ -260,6 +260,8 @@ def run_item(
             "ended": ended,
             "outcome": "finished" if ended == "finished" else "unfinished",
         }
+        if stderr := box.stderr():
+            outputs["stderr"] = stderr
         if entry.manifest is not None:
             outputs |= values(ended, box.folder / OUTBOX, entry.manifest)
     return outputs
@@ -401,6 +403,10 @@ def run_programs(
         written = found.get("values", {})
         assert isinstance(written, dict)
         outputs |= {f"{name}.{value}": each for value, each in written.items()}
+    for ran in running:
+        # Never among its facts, which a workflow may show where this must not be.
+        if stderr := ran.box.stderr():
+            outputs[f"{ran.entry.name}.stderr"] = stderr
     outputs["outcome"] = "finished"
     return outputs
 
