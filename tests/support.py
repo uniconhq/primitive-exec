@@ -48,8 +48,20 @@ UNPRIVILEGED = os.environ.get("UNICON_TEST_UNPRIVILEGED") == "1"
 UNPRIVILEGED_FLAGS = [
     "--security-opt=seccomp=unconfined",
     "--security-opt=apparmor=rootlesskit",
+    "--security-opt=systempaths=unconfined",
 ]
-CONTAINER = UNPRIVILEGED_FLAGS if UNPRIVILEGED else ["--privileged"]
+BOX_NAMESPACE = [
+    *("sh", "-c"),
+    '[ ! -d /work ] || chown -R 2000000000:2000000000 /work; exec box-namespace "$@"',
+    "sh",
+]
+"""How such a container starts exec, on a `/work` the tests copied in: a machine's
+is made by the runner, which starts through `box-namespace` too."""
+CONTAINER = (
+    [*UNPRIVILEGED_FLAGS, "--env=UNICON_TEST_UNPRIVILEGED=1"]
+    if UNPRIVILEGED
+    else ["--privileged"]
+)
 
 RunImage = Callable[..., dict[str, Any]]
 Check = Callable[..., None]
@@ -828,6 +840,37 @@ elif case == "bpf":
     asked = struct.pack("IIII", 2, 4, 4, 1).ljust(128, bytes(1))
     made = libc.syscall(number, 0, asked, len(asked))
     print("bpf", "made" if made >= 0 else errno.errorcode[ctypes.get_errno()])
+elif case == "shared-calls":
+    import ctypes, errno, fcntl, platform, socket, struct
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    x86_64 = platform.machine() == "x86_64"
+    shared = os.open("/usr/bin/env", os.O_RDONLY)
+    folder = os.open("/usr/bin", os.O_RDONLY)
+    lock = struct.pack("hhqqi4x", fcntl.F_RDLCK, 0, 0, 1, 0)
+    commands = {
+        "F_SETLK": (shared, lock),
+        "F_SETLKW": (shared, lock),
+        "F_OFD_SETLK": (shared, lock),
+        "F_OFD_SETLKW": (shared, lock),
+        "F_SETLEASE": (shared, ctypes.c_long(fcntl.F_RDLCK)),
+        "F_NOTIFY": (folder, ctypes.c_long(fcntl.DN_CREATE)),
+    }
+
+    def said(number, *arguments):
+        made = libc.syscall(ctypes.c_long(number), *arguments)
+        return "made" if made >= 0 else errno.errorcode[ctypes.get_errno()]
+
+    # The kernel reads the low 32 bits of the argument that says what is asked.
+    for high in (0, 1 << 32):
+        family = ctypes.c_ulong(socket.AF_VSOCK | high)
+        kind = ctypes.c_long(socket.SOCK_STREAM)
+        made = said(41 if x86_64 else 198, family, kind, ctypes.c_long(0))
+        print("AF_VSOCK", high, made)
+        for name, (opened, argument) in commands.items():
+            command = ctypes.c_ulong(getattr(fcntl, name) | high)
+            made = said(72 if x86_64 else 25, ctypes.c_long(opened), command, argument)
+            print(name, high, made)
 elif case == "leave-marks":
     import mmap
 
@@ -1568,22 +1611,12 @@ elif case == "pry":
         attempt(lambda: open("/proc/self/fd/1").close()),
     ]
     pids = sorted(int(entry) for entry in os.listdir("/proc") if entry.isdigit())
-    # Not `getpid`, which is its number in the box, where /proc may be the
-    # container's.
-    others = [pid for pid in pids if pid != int(os.readlink("/proc/self"))]
+    others = [pid for pid in pids if pid != os.getpid()]
     tried = []
     for pid in others:
         tried.append(attempt(lambda: open(f"/proc/{pid}/root/data/secret").close()))
         tried.append(attempt(lambda: os.listdir(f"/proc/{pid}/fd")))
     note(json.dumps({"found": found, "seen": len(others), "tried": sorted(set(tried))}))
-elif case == "eavesdrop":
-    (given,) = pipes("from_")
-    given.readline()
-    said = []
-    for pid in os.listdir("/proc"):
-        if pid.isdigit():
-            said.append(open(f"/proc/{pid}/cmdline").read().replace("\0", " "))
-    note("\n".join(said))
 elif case == "streams":
     found = [
         attempt(lambda: os.fchmod(1, 0o640)),

@@ -12,7 +12,9 @@ import os
 import re
 import resource
 import signal
+import subprocess
 import sys
+from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -478,28 +480,23 @@ def test_standard_input_is_empty(run: Any) -> None:
     assert facts["a"]["values"]["message"] == "'' True"
 
 
-def test_no_command_line_a_program_reads_holds_what_is_hidden(run: Any) -> None:
-    """Where the container shows its processes, any program reads their command
-    lines, isolate's for the program beside it among them: they name no run, no
-    data and no argument of another program."""
-    hidden = {"hidden-answer": b"hidden-value"}
-    programs = {
-        "secret": program("secret hidden-argument", data=hidden),
-        "pry": program("eavesdrop", manifest=NOTES, stops_others=True),
-    }
-    done = run([("main-hidden", programs, ["secret -> pry", "pry -> secret"])])
-    said = done.facts("main-hidden")["pry"]["values"]["message"]
-    assert "main.py" in said
-    assert "hidden" not in said
-    assert "UNICON_" not in said
+@pytest.fixture(params=["bare", "one file covered"])
+def proc(run: Any, request: pytest.FixtureRequest) -> Iterator[None]:
+    """The container's /proc, and that with a file mounted over one of its own,
+    as NVIDIA's toolkit does in every container given a GPU."""
+    if request.param == "bare":
+        yield
+        return
+    subprocess.run(["mount", "--bind", "/etc/hostname", "/proc/version"], check=True)
+    yield
+    subprocess.run(["umount", "/proc/version"], check=True)
 
 
-def test_a_program_reads_no_other_programs_files(run: Any) -> None:
+def test_a_program_reads_no_other_programs_files(run: Any, proc: None) -> None:
     """The other box's folder is not in this one, no process of the other
-    box is to be seen, or, where the container shows them, opened, and neither
-    its pipe nor its standard output can be opened the other way through
-    `/proc/self/fd`, so it cannot write what it reads or read what it
-    writes."""
+    box is to be seen, and neither its pipe nor its standard output can be
+    opened the other way through `/proc/self/fd`, so it cannot write what
+    it reads or read what it writes."""
     programs = {
         "secret": program("secret", data=SECRET),
         "pry": program("pry 0", manifest=NOTES, stops_others=True),
@@ -507,7 +504,7 @@ def test_a_program_reads_no_other_programs_files(run: Any) -> None:
     facts = one(run, programs, ["secret -> pry", "pry -> secret"])
     seen = json.loads(facts["pry"]["values"]["message"])
     assert seen["found"] == ["ENOENT", "EACCES", "EACCES"], seen
-    assert seen["seen"] <= 1 or box.proc_covered(), seen
+    assert seen["seen"] <= 1, seen
     assert "done" not in seen["tried"], seen
     assert facts["secret"]["stopped_by"] == "pry"
 

@@ -36,6 +36,7 @@ from support import (
     SCORE,
     STEP_MEMORY_MB,
     TASK,
+    UNPRIVILEGED,
     Task,
     batch_inputs,
     batch_ports,
@@ -1113,6 +1114,24 @@ def test_a_run_can_load_nothing_into_the_kernel(run: Any, tmp_path: Path) -> Non
     assert printed(tmp_path / "work", outputs["main-1"]) == "bpf ENOSYS\n"
 
 
+def test_a_run_can_neither_lock_a_shared_file_nor_open_a_socket_out_of_its_box(
+    run: Any, tmp_path: Path
+) -> None:
+    """Every box sees the locks on a file boxes share, and no box has vsock
+    sockets of its own: both are refused also where the argument has bits set
+    that the kernel does not read."""
+    outputs = by_run(run([("main-1", "shared-calls\n")]))
+    commands = ("F_SETLK", "F_SETLKW", "F_OFD_SETLK", "F_OFD_SETLKW")
+    assert printed(tmp_path / "work", outputs["main-1"]).splitlines() == [
+        line
+        for high in (0, 1 << 32)
+        for line in (
+            f"AF_VSOCK {high} EAFNOSUPPORT",
+            *(f"{name} {high} EPERM" for name in (*commands, "F_SETLEASE", "F_NOTIFY")),
+        )
+    ]
+
+
 def test_what_a_run_brings_into_memory_goes_with_its_box(
     run: Any, unread: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1174,7 +1193,7 @@ def is_plain(path: Path) -> bool:
 @pytest.fixture
 def unread(boxes: None) -> Iterator[Path]:
     """A system file of 32 MB that nothing has read, so it is on disk only."""
-    path = Path("/usr/lib/unread")
+    path = Path("/usr/lib/unread/file")
     try:
         write_large_input(path, 32)
         yield path
@@ -1300,7 +1319,7 @@ def test_a_box_cannot_open_a_block_device(run: Any, tmp_path: Path) -> None:
         for path in Path("/dev").iterdir()
         if stat.S_ISBLK(path.stat().st_mode)
     )
-    assert devices or box.proc_covered(), "a privileged container shows some"
+    assert devices or UNPRIVILEGED, "a privileged container shows some"
     paths = " ".join([*devices[:4], "/dev/mem", "/dev/kmsg"])
     outputs = by_run(run([("main-1", f"devices\n{paths}\n")]))
     lines = printed(tmp_path / "work", outputs["main-1"]).splitlines()

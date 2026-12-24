@@ -4,11 +4,15 @@ language compiles and runs in one step.
 """
 
 import errno
+import io
 import json
 import os
+import shlex
 import stat
 import subprocess
+import tarfile
 import time
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +28,6 @@ from support import (
     ROOT,
     SCORE,
     STEP_MEMORY_MB,
-    UNPRIVILEGED,
     USERNS,
     Check,
     RunImage,
@@ -95,6 +98,7 @@ public class Main {
 
 
 GB = 1024 * 1024 * 1024
+CONDA_FORGE = "https://conda.anaconda.org/conda-forge"
 
 
 def run_batch(
@@ -316,10 +320,7 @@ def test_runs_are_kept_apart(tmp_path: Path, run_image: RunImage) -> None:
         "wrote /tmp/escaped",
         "cwd ['here']",
     ]
-    # Its own process, and in a container that is not privileged the
-    # container's: the step's, isolate's two.
-    seen = 4 if UNPRIVILEGED else 1
-    assert printed(work, outputs["main-census"]) == f"{seen}\n"
+    assert printed(work, outputs["main-census"]) == "1\n"
 
 
 def test_a_run_that_takes_away_its_files_modes_faults_nothing(
@@ -598,8 +599,7 @@ def test_a_hostile_run_cannot_reach_the_program_that_watches_it(
 ) -> None:
     """In a box: killing its parent, isolate's, is refused and the run's own
     crash, work and memory hidden in a child still count, isolate's
-    descriptors and memory cannot be opened, nor even named where the
-    container is privileged, and SIGINT to the box's first
+    descriptors and memory cannot even be named, and SIGINT to the box's first
     process does nothing.
     """
     binary = PROGRAM
@@ -626,10 +626,9 @@ def test_a_hostile_run_cannot_reach_the_program_that_watches_it(
         ["after"],
         [],
     )
-    refused = errno.EACCES if UNPRIVILEGED else errno.ENOENT
     assert printed(work, outputs["main-prying"]).splitlines() == [
-        f"refused {refused}",
-        f"refused {refused}",
+        f"refused {errno.ENOENT}",
+        f"refused {errno.ENOENT}",
     ]
     interrupted = printed(work, outputs["main-interrupt"]).splitlines()
     assert interrupted[-1] == "still here"
@@ -784,6 +783,45 @@ def test_a_c_program_using_threads_compiles_and_runs(
     )
     assert outcomes(outputs) == {"main-1": "finished"}
     assert printed(work, outputs["main-1"]) == "42\n"
+
+
+LLVM_OPENMP = {
+    "aarch64": {
+        "url": f"{CONDA_FORGE}/linux-aarch64/llvm-openmp-23.1.7-hde6636f_0.conda",
+        "size": 5833998,
+        "sha256": "1d5d5e238cb6e0dcde3452be39103576c3d0dae82f03bc6969b435274d2e5699",
+    },
+    "x86_64": {
+        "url": f"{CONDA_FORGE}/linux-64/llvm-openmp-23.1.7-h7148c6a_0.conda",
+        "size": 6110944,
+        "sha256": "eb16b57f96ad8c32cdc40bf0959d4d4ead452aacab83dde3c71068dee8ae8e5b",
+    },
+}
+"""What conda-forge's PyTorch brings, by processor."""
+
+
+def test_a_program_may_start_llvms_openmp(tmp_path: Path, run_image: RunImage) -> None:
+    """It ends the program where it finds no topology of the CPUs, which a box,
+    having no `/sys`, does not show."""
+    from toolchains import fetch_piece, pieces_root
+
+    piece = LLVM_OPENMP[os.uname().machine.replace("arm64", "aarch64")]
+    fetch_piece(pieces_root(), piece)
+    with zipfile.ZipFile(pieces_root() / str(piece["sha256"])) as package:
+        (packed,) = (name for name in package.namelist() if name.startswith("pkg-"))
+        with tarfile.open(fileobj=io.BytesIO(package.read(packed))) as files:
+            library = files.extractfile("lib/libomp.so")
+            assert library is not None
+            data = {"main-1": {"libomp.so": library.read()}}
+    # Nothing under /data may be loaded.
+    source = """import ctypes, shutil
+library = shutil.copy("/data/libomp.so", "/tmp")
+print(ctypes.CDLL(library).omp_get_max_threads())
+"""
+    work = tmp_path / "work"
+    outputs = run_batch(run_image, work, source, [("main-1", "")], data=data)
+    assert outcomes(outputs) == {"main-1": "finished"}
+    assert printed(work, outputs["main-1"]) == "1\n"
 
 
 def test_a_java_program_compiles_and_runs(tmp_path: Path, run_image: RunImage) -> None:
@@ -1269,7 +1307,7 @@ def test_a_step_whose_disk_fills_ends_with_its_error_and_room_for_it(
 
     work = tmp_path / "work"
     batch_inputs(work, "print(42)\n", [("full", "")])
-    start = " ".join([*through, "python3 -I /run_document.py"])
+    start = shlex.join([*through, "python3", "-I", "/run_document.py"])
     script = (
         "cp -a /in/. /work/ && mkdir -p /work/out/1 && "
         "{ dd if=/dev/zero of=/work/out/1/output bs=64k 2>/dev/null || true; } && "

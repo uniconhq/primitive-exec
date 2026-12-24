@@ -32,8 +32,14 @@ PROGRAM = "/box/program"
 NODE_MODULES = "/env/lib/node_modules"
 KOTLIN_LIBRARY = "/env/libexec/kotlin/lib/kotlin-stdlib.jar"
 """Kotlin's standard library, as the locked compiler ships it."""
-THREADS = {"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"}
-"""One BLAS thread, where it would start one for each CPU the box sees."""
+THREADS = {
+    "OPENBLAS_NUM_THREADS": "1",
+    "OMP_NUM_THREADS": "1",
+    "KMP_AFFINITY": "disabled",
+}
+"""One BLAS thread, where it would start one for each CPU the box sees. LLVM's
+OpenMP, which PyTorch brings, ties its threads to no CPU: to do so it reads the
+CPUs from `/sys`, which a box does not have, and aborts."""
 JAVA = {"JAVA_HOME": "/env/lib/jvm"}
 """What conda's activation of the locked JDK would set."""
 JVM_HEADROOM_KB = 40 * 1024

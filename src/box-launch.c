@@ -24,6 +24,10 @@
  *   is a way out of the box. No program here needs it.
  * - fcntl's F_SETPIPE_SZ: the pipe of a link is shared, and a program that
  *   shrank it could make the other wait in a write that would have fitted.
+ * - vsock sockets, and fcntl's locks, leases and notices, as isolate does. Its
+ *   rules compare 64 bits of an argument of which the kernel reads the low 32,
+ *   so a program that sets a higher bit passes them, and they leave out the
+ *   fcntl64 of 32-bit x86.
  *
  * On x86_64 the filter covers the 32-bit x86 calls too, as isolate's does;
  * a call of any other architecture kills the process.
@@ -46,6 +50,7 @@
 #include <string.h>
 #include <sys/inotify.h>
 #include <sys/prctl.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 extern char **environ;
@@ -82,6 +87,16 @@ main(int argc, char **argv)
     SCMP_SYS(bpf),
   };
   static const int fcntls[] = { SCMP_SYS(fcntl), SCMP_SYS(fcntl64) };
+  static const int refused_commands[] = {
+    F_SETLK,
+    F_SETLKW,
+    13, 14, /* F_SETLK64 and F_SETLKW64 of 32-bit x86, unused elsewhere */
+    F_OFD_SETLK,
+    F_OFD_SETLKW,
+    F_SETLEASE,
+    F_NOTIFY,
+    F_SETPIPE_SZ,
+  };
   int err;
   int self_test = argc == 2 && strcmp(argv[1], "--self-test") == 0;
 
@@ -115,14 +130,18 @@ main(int argc, char **argv)
       if (err < 0)
         die("seccomp_rule_add", -err);
     }
-  /* The kernel reads only the low 32 bits of fcntl's command. */
+  err = seccomp_rule_add(ctx, SCMP_ACT_ERRNO(EAFNOSUPPORT), SCMP_SYS(socket), 1,
+                         SCMP_A0(SCMP_CMP_MASKED_EQ, 0xffffffff, AF_VSOCK));
+  if (err < 0)
+    die("seccomp_rule_add(socket)", -err);
   for (unsigned int i = 0; i < sizeof(fcntls) / sizeof(fcntls[0]); i++)
-    {
-      err = seccomp_rule_add(ctx, SCMP_ACT_ERRNO(EPERM), fcntls[i], 1,
-                             SCMP_A1(SCMP_CMP_MASKED_EQ, 0xffffffff, F_SETPIPE_SZ));
-      if (err < 0)
-        die("seccomp_rule_add(fcntl)", -err);
-    }
+    for (unsigned int j = 0; j < sizeof(refused_commands) / sizeof(refused_commands[0]); j++)
+      {
+        err = seccomp_rule_add(ctx, SCMP_ACT_ERRNO(EPERM), fcntls[i], 1,
+                               SCMP_A1(SCMP_CMP_MASKED_EQ, 0xffffffff, refused_commands[j]));
+        if (err < 0)
+          die("seccomp_rule_add(fcntl)", -err);
+      }
   err = seccomp_load(ctx);
   if (err < 0)
     die("seccomp_load", -err);

@@ -81,7 +81,6 @@ DATA_CGROUP = CGROUP / "data"
 so the step's cap never drops a file's pages before a box reads them.
 They are clean page cache, which the kernel takes back when the machine
 needs the memory."""
-MOUNTS = Path("/proc/self/mountinfo")
 BOX_LINKS = {
     "fd": "/proc/self/fd",
     "stdin": "/proc/self/fd/0",
@@ -431,7 +430,6 @@ def isolate_command(number: int, meta: Path, command: Command) -> list[str]:
         f"--dir=tmp={box / 'tmp'}:rw",
         f"--dir=dev={dev}:dev",
         f"--dir=dev/shm={box / 'shm'}:rw",
-        *(["--dir=proc=/proc:noexec"] if proc_covered() else []),
         *(
             f"--dir={each.at.lstrip('/')}={each.folder}"
             + ("" if each.runs else ":noexec")
@@ -448,16 +446,6 @@ def isolate_command(number: int, meta: Path, command: Command) -> list[str]:
         LAUNCHER,
         *command.run,
     ]
-
-
-def proc_covered() -> bool:
-    """Whether the container is one that is not privileged, where Docker covers
-    parts of `/proc`. The kernel then lets no namespace mount a `/proc` with
-    those parts bare, so a box gets the container's, read-only: it lists the
-    container's processes, and says of them only what any user may read."""
-    return any(
-        line.split()[4].startswith("/proc/") for line in MOUNTS.read_text().splitlines()
-    )
 
 
 def isolate_said(code: int, said: str | bytes) -> str:
@@ -612,10 +600,9 @@ def check_shape() -> None:
     """Refuse root Docker's identity map, where a privileged step would be
     the machine's root. exec is meant for a container whose root is a user
     namespace's, as under rootless Docker; this check catches root Docker,
-    not every map whose root is the machine's. Through `box-namespace` root is
-    the machine's root user still, with rights over its own namespace alone.
-    A development stack, whose laptop has root Docker alone, lets it through
-    with `UNICON_DEV_ROOT_DOCKER=1`."""
+    not every map whose root is the machine's. A development stack, whose
+    laptop has root Docker alone, lets it through with
+    `UNICON_DEV_ROOT_DOCKER=1`."""
     try:
         first = UID_MAP.read_text().splitlines()[0].split()
     except OSError, IndexError:
@@ -631,7 +618,7 @@ def check_shape() -> None:
         raise PrimitiveError(
             "this container has root Docker's identity user ID map, where its "
             "root is the machine's own root; exec runs only where it is a user "
-            "namespace's, as under rootless Docker"
+            "namespace's, as under rootless Docker or through box-namespace"
         )
     if os.geteuid() != 0:
         raise PrimitiveError("exec runs as root, to make its boxes")

@@ -165,12 +165,12 @@ five, so change one here first and then forge, on a branch of the same name.
   and `UNICON_STEP_MEMORY_MB`. A dev stack sets `UNICON_DEV_ROOT_DOCKER=1`;
   a grading machine never does.
 - exec makes its boxes in a privileged container, or in an ordinary one
-  whose command runs through `box-namespace` and that has
-  `--security-opt seccomp=unconfined`, and on Ubuntu and Debian
-  `--security-opt apparmor=rootlesskit`. There a program sees the
-  container's processes in `/proc`, but may open nothing of theirs. Start it
-  once per container, as its command: it gives the container's cgroup to
-  what it runs.
+  whose command runs through `box-namespace` and that has `--security-opt`
+  `seccomp=unconfined`, `systempaths=unconfined` and, on Ubuntu and Debian,
+  `apparmor=rootlesskit`. With the second, the computer's root could take the
+  computer over through `/proc`, so nothing may run before `box-namespace`,
+  which hands over to a user of no account. Start it once per container, as
+  its command: it gives that user the container's cgroup, and `/cache`.
 - `exec --self-test` makes one box and prints why when it cannot. There is
   no way to run a program without its box.
 - One container may run one step after another: each clears what an earlier

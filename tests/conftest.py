@@ -20,6 +20,7 @@ import pytest
 from jsonschema import Draft202012Validator
 
 from support import (
+    BOX_NAMESPACE,
     NAME,
     ROOT,
     RUN_DOCUMENT,
@@ -62,7 +63,7 @@ def rootless(image: str) -> bool:
 def through(rootless: bool) -> list[str]:
     """What exec is started through, before its own command."""
     if UNPRIVILEGED:
-        return ["box-namespace"]
+        return BOX_NAMESPACE
     return [] if rootless else ["python3", "/userns.py"]
 
 
