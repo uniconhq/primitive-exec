@@ -119,8 +119,9 @@ To release, bump `version` in `pyproject.toml`, merge to `main`, and push a
 tag such as `v5.0.1`. The tag runs `.github/workflows/release.yaml`, which:
 
 - refuses a tag that is not on `main` or does not match `pyproject.toml`;
-- runs the same checks as CI;
-- pushes `ghcr.io/uniconhq/primitive-exec:<tag>`;
+- runs the same checks as CI, the image tests natively on x86_64 and arm64;
+- pushes `ghcr.io/uniconhq/primitive-exec:<tag>`, one name for both
+  processors' images, each also pushed as `<tag>-amd64` and `<tag>-arm64`;
 - makes a GitHub release with `images.json` (the image by tag and digest)
   and `primitive.yaml`.
 
