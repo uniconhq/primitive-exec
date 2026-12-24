@@ -58,6 +58,14 @@ class TaskLock:
     name: str
 
 
+@dataclass(frozen=True, slots=True)
+class InFolder:
+    """The value of a workflow's `folder` input, which may be given a file:
+    the port takes a folder holding that one file under its name."""
+
+    value: Value
+
+
 type Value = (
     Plain
     | NoFiles
@@ -67,6 +75,7 @@ type Value = (
     | FromStep
     | RunsFile
     | TaskLock
+    | InFolder
 )
 
 
@@ -79,9 +88,17 @@ class PerRun:
 
 def read(text: str, port: str) -> Value | PerRun | None:
     """None for an input the task leaves out."""
-    given = json.loads(text)
+    return _read(json.loads(text), port)
+
+
+def _read(given: Any, port: str) -> Value | PerRun | None:
     if not isinstance(given, dict):
         return None if given is None else Plain(given)
+    if "folder" in given:
+        value = _read(given["folder"], port)
+        if isinstance(value, PerRun):
+            return PerRun([InFolder(each) for each in value.values])
+        return None if value is None else InFolder(value)
     for key in ("task", "value", "part"):
         if isinstance(given.get(key), list):
             return PerRun([_one({**given, key: each}, port) for each in given[key]])

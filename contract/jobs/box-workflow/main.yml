@@ -12,8 +12,8 @@ jobs:
         git config credential.helper   '!f() { test "$LFS_TOKEN" && echo username=x-access-token && echo "password=$LFS_TOKEN"; }; f'
         git ls-files -z | while IFS= read -r -d '' file; do
           if [ -f "$file" ] && git lfs pointer --check --file "$file"; then
-            git lfs smudge -- "$file" < "$file" > "$file.lfs" || exit 1
-            mv "$file.lfs" "$file"
+            git lfs smudge -- "$file" < "$file" > .git/smudged || exit 1
+            mv .git/smudged "$file"
           fi
         done
     - name: unicon/exec

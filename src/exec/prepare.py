@@ -6,6 +6,7 @@ per item, `PORT_<port>/<n>` from 0, read as a list even for one item.
 
 import functools
 import json
+import os
 from collections.abc import Mapping
 from dataclasses import replace
 from decimal import Decimal
@@ -14,10 +15,11 @@ from typing import Any
 
 from exec.compile.environment import LockedSet
 from exec.inputs import ALONE_RUN, Item, read_item
-from exec.shared import SCHEMA_VERSION, PrimitiveError
+from exec.shared import SCHEMA_VERSION, PrimitiveError, form
 from exec.values import (
     FromEntrant,
     FromStep,
+    InFolder,
     NoFiles,
     PerRun,
     Plain,
@@ -107,6 +109,13 @@ def kind_of(types: dict[str, Any], path: list[str]) -> str:
     return "file" if found == "named_files" else str(found)
 
 
+def optional(path: list[str]) -> bool:
+    ports = form("one")["inputs"]
+    if path[0] == "programs":
+        ports, path = form("programs")["inputs"]["programs"]["inputs"], path[2:]
+    return bool(ports[path[0]].get("optional", False))
+
+
 def shaped(kind: Any, port: Any) -> Any:
     """A file or folder port given several items, keyed by their places, as
     a list."""
@@ -161,6 +170,8 @@ class Step:
         for _, value in self.ports:
             if isinstance(value, PerRun):
                 return True
+            if isinstance(value, InFolder):
+                value = value.value
             if isinstance(value, FromStep):
                 document = self.outputs_of(value.step)
                 if document is not None and "batch" in document:
@@ -169,17 +180,22 @@ class Step:
 
     def item(self, index: int | None, run: str | None) -> dict[str, Any]:
         """The step's inputs for the run at `index`, none for a step done
-        once. `StoppedError` when an earlier step stopped the run, or the
-        submission gave no part for it."""
+        once. `StoppedError` when an earlier step stopped the run or left out
+        what a required port takes, or the submission gave no part for it."""
         found: dict[str, Any] = {}
         for path, value in self.ports:
             if isinstance(value, PerRun):
                 assert index is not None
                 value = value.values[index]
+            given = self.given(value, path, run)
+            if given is None:
+                if not optional(path):
+                    raise StoppedError
+                continue
             held = found
             for key in path[:-1]:
                 held = held.setdefault(key, {})
-            held[path[-1]] = self.given(value, path, run)
+            held[path[-1]] = given
         for name, port in found.items():
             inner = self.types.get(name)
             if isinstance(inner, dict):
@@ -193,10 +209,16 @@ class Step:
                 found[name] = shaped(inner, port)
         return found
 
-    def given(self, value: Value, path: list[str], run: str | None) -> Any:
-        """`value` as the port at `path` takes it."""
-        kind = kind_of(self.types, path)
+    def given(
+        self, value: Value, path: list[str], run: str | None, kind: str = ""
+    ) -> Any:
+        """`value` as the port at `path` takes it, none for an output its step
+        left out."""
+        kind = kind or kind_of(self.types, path)
         match value:
+            case InFolder(inner):
+                found = self.given(inner, path, run, "folder")
+                return None if found is None else self.holding(found)
             case Plain(text):
                 return typed(text, kind, "/".join(path))
             case NoFiles():
@@ -235,9 +257,10 @@ class Step:
         return self.placed("submission", folder, kind)
 
     def output(self, step: str, name: str, kind: str, run: str | None) -> Any:
-        """An earlier step's output for `run`. `StoppedError` when that step
-        left the run out, or its item did not finish, gave a `values_error`
-        for any program or gave no such output, as forge stops a run."""
+        """An earlier step's output for `run`, none when that step finished
+        without it. `StoppedError` when that step left the run out, or its
+        item did not finish or gave a `values_error` for any program, as forge
+        stops a run."""
         document = self.outputs_of(step)
         if document is None:
             raise StoppedError
@@ -248,13 +271,13 @@ class Step:
             if not items:
                 raise StoppedError
             outputs = items[0]["outputs"]
-        if (
-            outputs.get("outcome") != "finished"
-            or any(key.split(".")[-1] == "values_error" for key in outputs)
-            or name not in outputs
+        if outputs.get("outcome") != "finished" or any(
+            key.split(".")[-1] == "values_error" for key in outputs
         ):
             raise StoppedError
-        value = outputs[name]
+        value = outputs.get(name)
+        if value is None:
+            return None
         folder = f"art/out-{step}"
         if isinstance(value, dict) and "file" in value:
             return self.placed(folder, value["file"], kind)
@@ -309,6 +332,18 @@ class Step:
         path = self.root / "in" / "made" / "empty"
         path.mkdir(parents=True, exist_ok=True)
         return path
+
+    def holding(self, path: Path) -> Path:
+        """`path` when it is a folder, else a folder holding that one file."""
+        if path.is_dir():
+            return path
+        key = (path.name, str(path))
+        if key not in self.made:
+            folder = self.root / "in" / "made" / str(len(self.made) + 1)
+            folder.mkdir(parents=True)
+            self.made[key] = folder / path.name
+            os.link(path, self.made[key])
+        return self.made[key].parent
 
     def make(self, name: str, document: Any) -> Path:
         key = (name, json.dumps(document, ensure_ascii=False))

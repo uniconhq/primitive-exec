@@ -7,6 +7,7 @@ from exec.shared import PrimitiveError
 from exec.values import (
     FromEntrant,
     FromStep,
+    InFolder,
     NoFiles,
     PerRun,
     Plain,
@@ -41,6 +42,12 @@ from exec.values import (
         (
             '{"entrant": "a", "part": [1, 2]}',
             PerRun([FromEntrant("a", 1), FromEntrant("a", 2)]),
+        ),
+        ('{"folder": null}', None),
+        ('{"folder": {"entrant": "code"}}', InFolder(FromEntrant("code", None))),
+        (
+            '{"folder": {"task": ["/1.in", "/2/"]}}',
+            PerRun([InFolder(TaskFile("/1.in")), InFolder(TaskFile("/2/"))]),
         ),
     ],
 )

@@ -22,14 +22,14 @@ from exec import main as entry
 from exec.compile.environment import PLATFORMS, LockedSet, read_lock
 from exec.inputs import Declared, Entry, Item, Source
 from exec.main import main
-from exec.prepare import PORT, Step
+from exec.prepare import PORT, Step, StoppedError, prepare
 from exec.shared import PrimitiveError
 
 JOBS = Path(__file__).parents[1] / "contract" / "jobs"
 RUN = "1704e1d77872"
 """The classic task's one run."""
 MB = 1024 * 1024
-WHOLE = re.compile(r"\$\{\{ (inputs|needs)\.([A-Za-z0-9_.-]+) \}\}")
+GIVEN = re.compile(r"\$\{\{ (inputs|needs)\.([A-Za-z0-9_.-]+) \}\}")
 
 
 def write(path: Path | str, text: str) -> None:
@@ -43,14 +43,15 @@ def jobs(case: str, file: str) -> dict[str, Any]:
 
 
 def filled(text: str, inputs: Mapping[str, str], needs: Mapping[str, str]) -> str:
-    """`text` as Forgejo gives it: a whole input or nested output by its
-    value, `null` for an input not passed, and the prefix written in."""
-    whole = WHOLE.fullmatch(text)
-    if whole is not None and whole[1] == "inputs":
-        return inputs.get(whole[2], "null")
-    if whole is not None:
-        return needs[whole[2]]
-    return text.replace("${{ inputs.prefix }}", inputs.get("prefix", ""))
+    """`text` as Forgejo gives it: each input and nested output by its value,
+    `null` for an input not passed, and the prefix written in."""
+    text = text.replace("${{ inputs.prefix }}", inputs.get("prefix", ""))
+    return GIVEN.sub(
+        lambda found: (
+            inputs.get(found[2], "null") if found[1] == "inputs" else needs[found[2]]
+        ),
+        text,
+    )
 
 
 def called(case: str, file: str, job: str, outer: Mapping[str, str]) -> dict[str, str]:
@@ -430,6 +431,49 @@ def test_a_run_whose_earlier_step_gave_a_values_error_is_left_out(
     assert found["skipped"] and "items" not in found
 
 
+@pytest.mark.parametrize(
+    ("port", "goes_on"),
+    [
+        ("entry", True),
+        ("data/sweet", True),
+        ("programs/diff/entry", True),
+        ("language", False),
+        ("program/0", False),
+        ("programs/diff/language", False),
+    ],
+)
+def test_an_output_left_out_is_left_out_of_an_optional_port_and_stops_a_required_one(
+    work: Path, port: str, goes_on: bool
+) -> None:
+    ran("plan", {"outputs": {"outcome": "finished"}}, {})
+    ports = {"language": '"python"', "program/0": '{"task": "/1.in"}'}
+    types = {
+        "language": "enum",
+        "entry": "text",
+        "program": "folder",
+        "data": "named_files",
+    }
+    within = "programs/diff/" if port.startswith("programs") else ""
+    env = {
+        "RUNS": f'["{RUN}"]',
+        "TYPES": json.dumps(types | {"programs": types}),
+        **{f"{PORT}{within}{name}": text for name, text in ports.items()},
+        f"{PORT}{port}": '{"step": "plan", "output": "sweet"}',
+    }
+    step = Step(Path("step").absolute(), env)
+
+    if not goes_on:
+        with pytest.raises(StoppedError):
+            step.item(None, None)
+        return
+    found = step.item(None, None)
+    given = found["programs"]["diff"] if within else found
+    assert given == {
+        "language": "python",
+        "program": [Path("step/in/task/1.in").absolute()],
+    }
+
+
 def test_a_folder_output_that_never_arrived_is_an_empty_folder(
     work: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -697,6 +741,125 @@ def test_a_nested_workflow_takes_its_inputs_and_gives_its_output_through_forgejo
         "memory_limit": 256,
         "program": ["in/workflow/count"],
     }
+
+
+# a file given to an input that takes a folder
+
+
+def judged(
+    monkeypatch: pytest.MonkeyPatch, given: str, runs: list[str] | None = None
+) -> list[dict[str, list[str]]]:
+    """What each run's `data` holds in a workflow whose `output` input is a
+    folder and is `given`: a folder's files, or a file's own name alone."""
+    for name in list(os.environ):
+        if name.startswith(PORT):
+            monkeypatch.delenv(name)
+    env = variables("compare", GRADE if runs is None else three_runs())
+    env["PORT_data/output"] = f'{{"folder": {given}}}'
+    env["RUNS"] = json.dumps(runs or [RUN])
+    shutil.rmtree("step/in/made", ignore_errors=True)
+    items = prepare(Path("step").absolute(), env | {"GITHUB_SERVER_URL": "http://f"})
+    return [
+        {
+            name: sorted(
+                str(file.relative_to(path))
+                for file in path.rglob("*")
+                if file.is_file()
+            )
+            for name, path in item.programs[0].data.items()
+            if name == "output"
+        }
+        for item in items or []
+    ]
+
+
+@pytest.mark.parametrize(
+    ("given", "files"),
+    [
+        ('{"entrant": "page"}', ["page.txt"]),
+        ('{"entrant": "pages", "part": 2}', ["two.txt"]),
+        ('{"entrant": "site"}', ["a.txt", "deep/b.txt"]),
+        ('{"task": "/1.in"}', ["1.in"]),
+        ('{"task": "/checks/"}', ["1.in", "2.in"]),
+        ('{"workflow": "/diff/diff.py"}', ["diff.py"]),
+        ('{"workflow": "/diff/"}', ["diff.py", "program.yaml"]),
+        ('{"step": "draw", "output": "picture"}', ["cat.png"]),
+        ('{"step": "draw", "output": "output"}', ["cat.png", "stdout"]),
+    ],
+)
+def test_a_file_given_to_a_folder_input_is_a_folder_holding_it(
+    work: Path, monkeypatch: pytest.MonkeyPatch, given: str, files: list[str]
+) -> None:
+    held = {
+        "page": ["files/page/page.txt"],
+        "pages/2": ["files/pages/2/two.txt"],
+        "site": ["files/site/a.txt", "files/site/deep/b.txt"],
+    }
+    for file in (each for some in held.values() for each in some):
+        write(f"step/in/submission/{file}", "given\n")
+    submitted(
+        {
+            "page": {"files": held["page"]},
+            "pages": {"parts": {"2": {"files": held["pages/2"]}}},
+            "site": {"files": held["site"]},
+        }
+    )
+    for name in ("1.in", "2.in"):
+        write(f"step/in/task/checks/{name}", "1\n")
+    ran(
+        "draw",
+        {
+            "outputs": {
+                "outcome": "finished",
+                "output": {"folder": "out/output"},
+                "picture": {"file": "out/output/cat.png"},
+            }
+        },
+        {"out/output/cat.png": "cat\n", "out/output/stdout": "\n"},
+    )
+
+    assert judged(monkeypatch, given) == [{"output": files}]
+
+
+def test_a_folder_input_given_a_file_or_a_folder_per_run_gives_each_run_its_own(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write("step/in/task/checks/3.in", "3\n")
+    write("step/in/task/2.in", "2\n")
+    given = '{"task": ["/1.in", "/2.in", "/checks/"]}'
+
+    assert judged(monkeypatch, given, THREE) == [
+        {"output": ["1.in"]},
+        {"output": ["2.in"]},
+        {"output": ["3.in"]},
+    ]
+
+
+def test_a_folder_input_given_an_earlier_steps_file_takes_each_runs_own(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    batch = [
+        {
+            "run": run,
+            "outputs": {"outcome": "finished", "picture": {"file": f"out/{n}/{n}.png"}},
+        }
+        for n, run in enumerate(THREE)
+    ]
+    ran("draw", {"batch": batch}, {f"out/{n}/{n}.png": "x" for n in range(3)})
+
+    assert judged(monkeypatch, '{"step": "draw", "output": "picture"}', THREE) == [
+        {"output": ["0.png"]},
+        {"output": ["1.png"]},
+        {"output": ["2.png"]},
+    ]
+
+
+def test_an_optional_folder_input_left_out_stays_left_out(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    solved("solution", {RUN: "finished"})
+
+    assert judged(monkeypatch, "null") == [{}]
 
 
 # a save
