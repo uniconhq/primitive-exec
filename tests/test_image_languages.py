@@ -265,6 +265,152 @@ def test_a_folder_of_ruby_files_runs_from_the_named_entry(
     assert printed(work, outputs["main-1"]) == "42\n"
 
 
+NAMED_MAIN: dict[str, dict[str, str]] = {
+    "python": {
+        "main.py": """
+from words import said
+print(said(open('/data/input').read()))
+""",
+        "words.py": """
+def said(text):
+    if text == 'fail':
+        raise ValueError('no words')
+    return text
+""",
+    },
+    "javascript": {
+        "index.js": """
+const { said } = require('./words');
+console.log(said(require('fs').readFileSync('/data/input', 'utf8')));
+""",
+        "words.js": """
+exports.said = (text) => {
+  if (text === 'fail') throw new Error('no words');
+  return text;
+};
+""",
+    },
+    "typescript": {
+        "main.ts": """
+import { readFileSync } from 'node:fs';
+import { said } from './words.js';
+console.log(said(readFileSync('/data/input', 'utf8')));
+""",
+        "words.ts": """
+export function said(text: string): string {
+  if (text === 'fail') throw new Error('no words');
+  return text;
+}
+""",
+    },
+    "r": {
+        "main.R": r"""
+named <- grep('--file=', commandArgs(FALSE), value = TRUE)
+source(file.path(dirname(sub('--file=', '', named)), 'words.R'))
+cat(said(readLines('/data/input', warn = FALSE)), '\n', sep = '')
+""",
+        "words.R": """
+said <- function(text) {
+  if (text == 'fail') stop('no words')
+  text
+}
+""",
+    },
+    "ruby": {
+        "main.rb": """
+require_relative 'words'
+puts said(File.read('/data/input'))
+""",
+        "words.rb": """
+def said(text)
+  raise 'no words' if text == 'fail'
+  text
+end
+""",
+    },
+    "csharp": {
+        "main.cs": """
+var text = System.IO.File.ReadAllText("/data/input");
+System.Console.WriteLine(Words.Said(text));
+""",
+        "Words.cs": """
+static class Words
+{
+    public static string Said(string text)
+    {
+        if (text == "fail") throw new System.Exception("no words");
+        return text;
+    }
+}
+""",
+    },
+    "java": {
+        "Main.java": """
+public class Main {
+  public static void main(String[] args) throws Exception {
+    var path = java.nio.file.Path.of("/data/input");
+    System.out.println(Words.said(java.nio.file.Files.readString(path)));
+  }
+}
+""",
+        "Words.java": """
+class Words {
+  static String said(String text) {
+    if (text.equals("fail")) throw new RuntimeException("no words");
+    return text;
+  }
+  public static void main(String[] args) {}
+}
+""",
+    },
+    "cpp": {
+        "main.cpp": r"""
+#include <bits/stdc++.h>
+std::string said(std::string);
+int main() { std::string text; std::ifstream("/data/input") >> text;
+  std::cout << said(text) << "\n"; }
+""",
+        "words.cpp": """
+#include <stdexcept>
+#include <string>
+std::string said(std::string text) {
+  if (text == "fail")
+    throw std::runtime_error("no words");
+  return text;
+}
+""",
+        "try.cpp": """
+int main() { return 1; }
+""",
+    },
+}
+"""A folder of several files by language, which nothing but the name of one
+tells where to start, except that each `main` of C++ and Java starts one."""
+
+
+@pytest.mark.parametrize("language", sorted(NAMED_MAIN))
+def test_a_file_named_main_starts_and_a_crash_says_why(
+    tmp_path: Path, run_image: RunImage, language: str
+) -> None:
+    """The reason each language's runtime gives reaches `stderr`, and names
+    no place of exec's own."""
+    outputs = run_batch(
+        run_image,
+        tmp_path / "work",
+        NAMED_MAIN[language],
+        language,
+        [("main-say", "hello"), ("main-fail", "fail")],
+    )
+    said, failed = outputs["main-say"], outputs["main-fail"]
+    assert said["outcome"] == "finished", said
+    assert printed(tmp_path / "work", said) == "hello\n"
+    assert "stderr" not in said
+    assert failed["ended"] == "crashed"
+    assert "no words" in failed["stderr"]
+    for ours in ("isolate", "box-launch", "/work", "/source"):
+        assert ours not in failed["stderr"]
+
+
 KOTLIN_SOLUTION = """
 package task
 

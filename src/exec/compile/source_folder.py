@@ -79,11 +79,11 @@ def prepare_folder(
         copy_file(origins[path], source / path)
     sources = [path for path in files if path.endswith(own.extensions)]
     if entry is None:
-        entry = find_entry(source, sources, own, deadline)
+        entry = find_entry(source, sources, own, deadline, len(program) == 1)
     elif entry not in sources:
         raise CompileError(
-            f"the entry {entry} is not a {own.name} source file"
-            f" ({', '.join(own.extensions)})"
+            f"{entry}, the file to start from, is not a {own.name} source file"
+            f" ({', '.join(own.extensions)})."
         )
     main_class = None
     if own.main_class is not None:
@@ -154,15 +154,25 @@ def entry_path(entry: str, files: list[str]) -> str:
     path = PurePosixPath(entry)
     relative = path.as_posix()
     if path.is_absolute() or ".." in path.parts or relative not in files:
-        raise CompileError(f"the entry {entry} is not a file of the program")
+        raise CompileError(
+            f"{entry}, the file to start from, is not a file of the program."
+        )
     return relative
 
 
 def find_entry(
-    folder: Path, sources: list[str], own: Recipe, deadline: float = math.inf
+    folder: Path,
+    sources: list[str],
+    own: Recipe,
+    deadline: float = math.inf,
+    one_item: bool = True,
 ) -> str:
     """The entry when none was named: the one source, or the one that holds
-    main, for a language whose recipe tells.
+    main, for a language whose recipe tells, or else the one named main.
+
+    A name starts nothing in a program of several items, such as an
+    organiser's harness and a contestant's code: the contestant could give
+    a file that name and have it start in the harness's place.
     """
     name = own.name
     if not sources:
@@ -171,28 +181,64 @@ def find_entry(
         )
     if len(sources) == 1:
         return sources[0]
-    if own.holds_main is None:
-        raise CompileError(
-            f"the entry is not clear: the program holds {len(sources)}"
-            f" {own.many}; name the one to run as the entry"
-        )
     holders = []
-    for path in sources:
-        in_time(deadline)
-        if holds_main(folder / path, own):
-            holders.append(path)
-    if len(holders) == 1:
-        return holders[0]
-    one, many = own.mains
-    if holders:
-        shown = ", ".join(holders[:NAMES_SHOWN])
-        if len(holders) > NAMES_SHOWN:
-            shown += f" and {len(holders) - NAMES_SHOWN} more"
-        found = f"{shown} each {many}"
-    else:
-        found = f"no {name} source {one}"
+    if own.holds_main is not None:
+        for path in sources:
+            in_time(deadline)
+            if holds_main(folder / path, own):
+                holders.append(path)
+        if len(holders) == 1:
+            return holders[0]
+    named = named_main(sources, own) if one_item else None
+    if named is not None and (named in holders or not own.needs_mark):
+        return named
     raise CompileError(
-        f"the entry is not clear: {found}; name the file to start from as the entry"
+        f"Unicon can't tell which file starts: {start_unclear(sources, holders, own)}."
+        f" {start_advice(bool(holders), own, one_item)}"
+    )
+
+
+def named_main(sources: list[str], own: Recipe) -> str | None:
+    """The one source at the program's top of the first of the recipe's
+    `start_names` that any has, in capitals or not."""
+    for name in own.start_names:
+        found = [
+            path
+            for path in sources
+            if "/" not in path and PurePosixPath(path).stem.casefold() == name
+        ]
+        if found:
+            return found[0] if len(found) == 1 else None
+    return None
+
+
+def start_unclear(sources: list[str], holders: list[str], own: Recipe) -> str:
+    if own.holds_main is None:
+        return f"the program holds {len(sources)} {own.many}"
+    one, many = own.mains
+    if not holders:
+        return f"no {own.name} source {one}"
+    shown = ", ".join(holders[:NAMES_SHOWN])
+    if len(holders) > NAMES_SHOWN:
+        shown += f" and {len(holders) - NAMES_SHOWN} more"
+    return f"{shown} each {many}"
+
+
+def start_advice(held: bool, own: Recipe, one_item: bool) -> str:
+    """What a contestant can do about it, who may have nowhere to name a
+    file to start from."""
+    if own.needs_mark and not held:
+        return "Put it in the file that starts."
+    if one_item:
+        return (
+            f"Name the starting file {own.start_file}, outside any folder, or send one"
+            " file."
+        )
+    if not held:
+        return "Ask the organisers to say which starts."
+    return (
+        "Take it out of the files that don't start, or ask the organisers to say"
+        " which starts."
     )
 
 

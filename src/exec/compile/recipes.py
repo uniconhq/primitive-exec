@@ -96,8 +96,10 @@ class Format:
 
 @dataclass(frozen=True)
 class Recipe:
-    """One language. `holds_main` is None where the entry is named or the
-    folder's one source; `named` gives a one-file folder the name it is
+    """One language. `holds_main` tells the file that starts by what it
+    holds, None where nothing does, and `starts_unmarked` says a file may
+    start without it. Of files it does not tell apart, the one named by
+    `start_names` starts. `named` gives a one-file folder the name it is
     compiled under, else a plain name of its first extension; `links` are
     placed beside the program, in exec's copy for the compile and in each
     run's box; `sees` are the image's folders a box shows it beside `/usr`;
@@ -130,6 +132,8 @@ class Recipe:
     packages: Literal["pypi", "r", "maven", "npm"] | None = None
     holds_main: Callable[[str], bool] | None = None
     mains: tuple[str, str] = ("", "")
+    starts_unmarked: bool = False
+    start_names: tuple[str, ...] = ("main",)
     named: Callable[[Path], tuple[str, str | None]] | None = None
     main_class: Callable[[str, str], str | None] | None = None
     alone: bool = False
@@ -149,7 +153,18 @@ class Recipe:
     @property
     def many(self) -> str:
         """How the log names several of the language's sources."""
-        return "notebooks" if self.uses else f"{self.name} sources"
+        return "notebooks" if self.uses else f"{self.name} files"
+
+    @property
+    def needs_mark(self) -> bool:
+        """Whether only a file that `holds_main` finds may start."""
+        return self.holds_main is not None and not self.starts_unmarked
+
+    @property
+    def start_file(self) -> str:
+        """What the log says to name the file that starts, in capitals where
+        a class gives its file its name."""
+        return ("Main" if self.main_class else "main") + self.extensions[0]
 
 
 def folder_start(path: Path) -> str:
@@ -363,6 +378,7 @@ RECIPES: dict[str, Recipe] = {
         memory_mb=128,
         holds_main=lambda text: python.PYTHON_MAIN.search(text) is not None,
         mains=('checks __name__ == "__main__"', 'check __name__ == "__main__"'),
+        starts_unmarked=True,
         run_env=THREADS,
     ),
     "ipynb": Recipe(
@@ -388,6 +404,7 @@ RECIPES: dict[str, Recipe] = {
         tool_name="Node.js",
         versions=("26", "24"),  # its LTS beside its current release
         packages="npm",
+        start_names=("main", "index"),
         memory_mb=128,
         links={"node_modules": NODE_MODULES},
         headroom_kb=NODE_HEADROOM_KB,
@@ -404,6 +421,7 @@ RECIPES: dict[str, Recipe] = {
         versions=("6.0",),
         companion="javascript",  # Node runs what it compiles
         packages="npm",
+        start_names=("main", "index"),
         memory_mb=704,
         compile_env={"CONDA_PREFIX": "/env"},
         links={"node_modules": NODE_MODULES},
@@ -423,6 +441,7 @@ RECIPES: dict[str, Recipe] = {
         memory_mb=128,
         holds_main=lambda text: dotnet.holds_main(code_only(text, "java")),
         mains=("declares static Main", "declare static Main"),
+        starts_unmarked=True,  # by its top-level statements
         main_class=lambda text, _: dotnet.main_type(code_only(text, "java")),
         compile_env=DOTNET,
         run_env=DOTNET,

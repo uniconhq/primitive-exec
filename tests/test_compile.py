@@ -531,6 +531,10 @@ def test_an_entry_not_in_the_folder_is_a_compile_error(entry: str) -> None:
         source_folder.entry_path(entry, ["src/main.py"])
 
 
+GUARDED = 'if __name__ == "__main__": pass\n'
+JAVA_MAINS = "class {} {{ public static void main(String[] a) {{}} }}"
+
+
 @pytest.mark.parametrize(
     ("files", "language", "entry"),
     [
@@ -549,12 +553,16 @@ def test_an_entry_not_in_the_folder_is_a_compile_error(entry: str) -> None:
             "java",
             "B.java",
         ),
+        ({"main.py": "", "b.py": GUARDED}, "python", "b.py"),
+        ({"main.c": "", "b.c": "int main() {}"}, "c", "b.c"),
+        ({"index.js": "", "main.txt": ""}, "javascript", "index.js"),
     ],
 )
 def test_find_entry(
     tmp_path: Path, files: dict[str, str], language: str, entry: str
 ) -> None:
-    """With no entry named, the one source, or else the one holding main."""
+    """With no entry named, the one source, or else the one holding main,
+    also beside a file named main."""
     folder = make_folder(tmp_path / "f", files)
     own = recipes.recipe(language)
     sources = [name for name in files if name.endswith(own.extensions)]
@@ -567,30 +575,113 @@ def test_find_entry(
         (
             {"a.py": "", "b.py": ""},
             "python",
-            'no Python source checks __name__ == "__main__"',
+            'checks __name__ == "__main__". Name the starting file main.py,',
         ),
         (
             {"a.c": "int main(void) { return 0; }", "b.c": "int main() {}"},
             "c",
-            "a.c, b.c each define main",
+            "a.c, b.c each define main. Name the starting file main.c,",
         ),
         ({"notes.txt": "", "data.txt": ""}, "java", "holds no Java source file"),
         (
             {"a.rb": "puts 1", "b.rb": "puts 2"},
             "ruby",
-            "holds 2 Ruby sources; name the one to run",
+            "holds 2 Ruby files. Name the starting file main.rb,",
+        ),
+        ({"main.js": "", "main.mjs": "", "index.js": ""}, "javascript", "main.js"),
+        ({"index.rb": "", "b.rb": ""}, "ruby", "Name the starting file main.rb"),
+        (
+            {"src/main.py": "", "src/b.py": ""},
+            "python",
+            "Name the starting file main.py, outside any",
+        ),
+        ({"main.d.ts": "", "b.ts": ""}, "typescript", "Name the starting file main.ts"),
+        ({"Main.java": "class Main {}", "B.java": ""}, "java", "Put it in the file"),
+        (
+            {"main.c": "", "a.c": "int main() {}", "b.c": "int main() {}"},
+            "c",
+            "a.c, b.c each define main",
         ),
     ],
 )
 def test_an_entry_that_is_not_clear_is_a_compile_error(
     tmp_path: Path, files: dict[str, str], language: str, message: str
 ) -> None:
-    """None or several candidates ask for the entry to be named."""
+    """None or several candidates, and no one file named main that could
+    start: the message says what to do and asks for no entry, which the form
+    a contestant fills in may not have."""
     folder = make_folder(tmp_path / "f", files)
     own = recipes.recipe(language)
     sources = [name for name in files if name.endswith(own.extensions)]
-    with pytest.raises(shared.CompileError, match=message):
+    with pytest.raises(shared.CompileError) as raised:
         source_folder.find_entry(folder, sorted(sources), own)
+    assert message in str(raised.value)
+    assert "entry" not in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    ("language", "files", "entry"),
+    [
+        ("python", {"main.py": "", "b.py": ""}, "main.py"),
+        ("python", {"main.py": "", "b.py": GUARDED, "c.py": GUARDED}, "main.py"),
+        ("python", {"main.py": "", "lib/main.py": "", "index.py": ""}, "main.py"),
+        ("ipynb", {"main.ipynb": "", "b.ipynb": ""}, "main.ipynb"),
+        ("javascript", {"main.js": "", "index.js": ""}, "main.js"),
+        ("javascript", {"index.mjs": "", "b.js": ""}, "index.mjs"),
+        ("typescript", {"main.ts": "", "b.ts": "", "main.js": ""}, "main.ts"),
+        ("typescript", {"index.ts": "", "b.ts": "", "lib/main.ts": ""}, "index.ts"),
+        ("r", {"main.R": "", "b.r": ""}, "main.R"),
+        ("ruby", {"main.rb": "", "b.rb": ""}, "main.rb"),
+        ("c", {"main.c": "int main() {}", "b.c": "int main() {}"}, "main.c"),
+        ("cpp", {"main.cc": "int main() {}", "b.cpp": "int main() {}"}, "main.cc"),
+        ("rust", {"main.rs": "fn main() {}", "b.rs": "fn main() {}"}, "main.rs"),
+        ("kotlin", {"Main.kt": "fun main() {}", "b.kt": "fun main() {}"}, "Main.kt"),
+        ("csharp", {"main.cs": "", "b.cs": ""}, "main.cs"),
+        (
+            "java",
+            {"Main.java": JAVA_MAINS.format("Main"), "B.java": JAVA_MAINS.format("B")},
+            "Main.java",
+        ),
+    ],
+)
+def test_a_file_named_main_starts_where_nothing_else_tells(
+    tmp_path: Path, language: str, files: dict[str, str], entry: str
+) -> None:
+    """The one at the program's top, and `index` for JavaScript and
+    TypeScript without one. A language whose program starts at a main starts
+    only a file that holds one."""
+    folder = make_folder(tmp_path / "f", files)
+    own = recipes.recipe(language)
+    sources = [name for name in files if name.endswith(own.extensions)]
+    assert source_folder.find_entry(folder, sorted(sources), own) == entry
+
+
+@pytest.mark.parametrize(
+    ("harness", "code", "message"),
+    [
+        (
+            {"grader.py": GUARDED},
+            {"main.py": GUARDED},
+            'grader.py, main.py each check __name__ == "__main__". Take it out of the'
+            " files that don't start, or ask the organisers to say which starts.",
+        ),
+        (
+            {"grader.py": ""},
+            {"main.py": ""},
+            'no Python source checks __name__ == "__main__". Ask the organisers to say'
+            " which starts.",
+        ),
+    ],
+)
+def test_a_name_starts_nothing_in_a_program_of_several_items(
+    tmp_path: Path, harness: dict[str, str], code: dict[str, str], message: str
+) -> None:
+    """A contestant's file named main beside an organiser's harness would
+    otherwise start in the harness's place."""
+    items = make_folder(tmp_path / "h", harness), make_folder(tmp_path / "c", code)
+    with pytest.raises(shared.CompileError) as raised:
+        source_folder.prepare(items, tmp_path / "copy", "python", None)
+    assert str(raised.value) == f"Unicon can't tell which file starts: {message}"
 
 
 @pytest.mark.parametrize(
@@ -599,12 +690,12 @@ def test_an_entry_that_is_not_clear_is_a_compile_error(
         (
             {"a.py": 'if __name__ == "__main__": pass\n', "b.py": ""},
             "c.py",
-            "the entry c.py is not a file of the program",
+            "c.py, the file to start from, is not a file of the program.",
         ),
         (
             {"a.py": "", "notes.txt": ""},
             "notes.txt",
-            "the entry notes.txt is not a Python source file (.py)",
+            "notes.txt, the file to start from, is not a Python source file (.py).",
         ),
         (
             {
@@ -612,10 +703,11 @@ def test_an_entry_that_is_not_clear_is_a_compile_error(
                 "b.py": 'if __name__ == "__main__": pass\n',
             },
             None,
-            'the entry is not clear: a.py, b.py each check __name__ == "__main__";'
-            " name the file to start from as the entry",
+            "Unicon can't tell which file starts: a.py, b.py each check __name__ =="
+            ' "__main__". Name the starting file main.py, outside any folder, or'
+            " send one file.",
         ),
-        ({"main.py": ""}, "other.py", "the entry other.py is not a file"),
+        ({"main.py": ""}, "other.py", "other.py, the file to start from, is not"),
     ],
 )
 def test_an_entry_problem_is_a_compile_error(
@@ -912,8 +1004,8 @@ def test_two_notebooks_need_the_entry_named(tmp_path: Path) -> None:
     with pytest.raises(shared.CompileError) as raised:
         source_folder.prepare((folder,), tmp_path / "copy", "ipynb", None)
     assert str(raised.value) == (
-        "the entry is not clear: the program holds 2 notebooks; name the"
-        " one to run as the entry"
+        "Unicon can't tell which file starts: the program holds 2 notebooks."
+        " Name the starting file main.ipynb, outside any folder, or send one file."
     )
     assert run_python(packed(tmp_path / "named", files, "ipynb", "b.ipynb"), "") == (
         "b\n"
@@ -1000,6 +1092,9 @@ def test_the_cache_key_is_the_compile_and_nothing_else(tmp_path: Path) -> None:
     assert key_of(files | {"b.py": "x = 2\n"}) != first
     assert key_of({"a.py": files["a.py"], "c/b.py": files["b.py"]}) != first
     assert key_of(files, entry="b.py") != first
+    named_main = {"main.py": "", "b.py": ""}
+    assert key_of(named_main) == key_of(named_main, entry="main.py")
+    assert key_of(named_main) != key_of(named_main, entry="b.py")
     assert key_of(files, tools="u") != first
     assert key_of(files, fingerprint="b" * 64) != first
     gmock = key_of(files, packages=("gmock",))

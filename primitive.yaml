@@ -38,22 +38,22 @@ forms:
       entry:
         type: text
         optional: true
-        description: The file the program starts from, when more than one could be.
+        description: The file the program starts from; left out, it is the only one of its language, the one that holds main, or the one named main.
       data:
         type: named_files
         runs: false
         optional: true
-        description: Files or folders the program reads, read-only, under /data by their names; its standard input is empty.
+        description: Files or folders the program reads, read-only, under /data by their names, such as /data/input; its standard input is empty.
       manifest:
         type: file
         runs: false
         optional: true
-        description: The values the program writes in its outbox, its program.yaml, such as a checker's verdict and score.
+        description: The program.yaml that lists the values the program writes, each in the file of its name, such as a checker's verdict in /box/out/verdict.
       cpu_time_limit:
         type: number
         optional: true
         default: 2
-        description: Seconds of CPU time the program may use, over all its threads; 2 when no time limit is given.
+        description: Seconds of CPU time the program may use, over all its threads; 2 when no time limit is given, and no limit when only wall_time_limit is.
       wall_time_limit:
         type: number
         optional: true
@@ -63,7 +63,7 @@ forms:
         type: number
         optional: true
         default: 256
-        description: Megabytes of memory the program may use; 256 when left out.
+        description: Megabytes of memory the program may use, the files it writes included; 256 when left out.
       gpus:
         type: number
         optional: true
@@ -75,7 +75,7 @@ forms:
     outputs:
       output:
         type: folder
-        description: The program's outbox, what it left in /box/out, with what it printed on standard output as stdout.
+        description: The program's outbox, what it left in /box/out, with what it printed on standard output as stdout; files it leaves anywhere else are lost.
       time_ms:
         type: number
         better: lower
@@ -97,12 +97,12 @@ forms:
         description: Why the values a program given a manifest declares were not read, when it did not finish or one does not hold.
       ended:
         type: outcome
-        description: How the program ended.
+        description: How the program ended; crashed is any exit code but 0, or a signal.
         outcomes: {finished: green, time_limit: amber, memory_limit: amber, output_limit: amber, crashed: red}
       log:
         type: text
         once: true
-        description: What the compiler printed, up to 64 KB.
+        description: What the compiler printed, up to 64 KB, and nothing the program wrote.
       stderr:
         type: text
         optional: true
@@ -150,22 +150,22 @@ forms:
           entry:
             type: text
             optional: true
-            description: The file the program starts from, when more than one could be.
+            description: The file the program starts from; left out, it is the only one of its language, the one that holds main, or the one named main.
           data:
             type: named_files
             runs: false
             optional: true
-            description: Files or folders the program reads, read-only, under /data by their names; its standard input is empty.
+            description: Files or folders the program reads, read-only, under /data by their names, such as /data/input; its standard input is empty.
           manifest:
             type: file
             runs: false
             optional: true
-            description: The values the program writes in its outbox, its program.yaml, such as a checker's verdict and score.
+            description: The program.yaml that lists the values the program writes, each in the file of its name, such as a checker's verdict in /box/out/verdict.
           cpu_time_limit:
             type: number
             optional: true
             default: 2
-            description: Seconds of CPU time the program may use, over all its threads; 2 when no time limit is given.
+            description: Seconds of CPU time the program may use, over all its threads; 2 when no time limit is given, and no limit when only wall_time_limit is.
           wall_time_limit:
             type: number
             optional: true
@@ -175,7 +175,7 @@ forms:
             type: number
             optional: true
             default: 256
-            description: Megabytes of memory the program may use; 256 when left out.
+            description: Megabytes of memory the program may use, the files it writes included; 256 when left out.
           gpus:
             type: number
             optional: true
@@ -187,11 +187,11 @@ forms:
           stops_others:
             type: boolean
             optional: true
-            description: True to stop every other program when this one ends.
+            description: True to stop every other program when this one ends; one that goes over a limit always stops them.
         outputs:
           output:
             type: folder
-            description: The program's outbox, what it left in /box/out, with what it printed on standard output as stdout.
+            description: The program's outbox, what it left in /box/out, with what it printed on standard output as stdout; files it leaves anywhere else are lost.
           time_ms:
             type: number
             better: lower
@@ -209,7 +209,7 @@ forms:
             description: The most memory the program used, in kilobytes.
           ended:
             type: outcome
-            description: How the program ended, finished for a clean exit.
+            description: How the program ended; crashed is any exit code but 0, or a signal, as when another program's ending stopped it.
             outcomes: {finished: green, time_limit: amber, memory_limit: amber, output_limit: amber, crashed: red}
           values_error:
             type: text
@@ -230,7 +230,7 @@ forms:
           log:
             type: text
             once: true
-            description: What the compiler printed for the program, up to 64 KB.
+            description: What the compiler printed for the program, up to 64 KB, and nothing the program wrote.
           stderr:
             type: text
             optional: true
@@ -273,12 +273,12 @@ forms:
       entry:
         type: text
         optional: true
-        description: The file the program starts from, when more than one could be.
+        description: The file the program starts from; left out, it is the only one of its language, the one that holds main, or the one named main.
     outputs:
       log:
         type: text
         once: true
-        description: What the compiler printed, up to 64 KB.
+        description: What the compiler printed, up to 64 KB, and nothing the program wrote.
       outcome:
         type: outcome
         once: [compile_error]

@@ -9,9 +9,32 @@ pipes, and `build` only compiles.
 A program is a list of files and folders, put in one folder; a list
 even for one. It reads its data, files or folders, read-only, at
 `/data/<name>`, and every input comes that way: its standard input is
-empty. It runs under a CPU limit, `cpu_time_limit` (2 s when no time
-limit is given), and a wall-clock limit, `wall_time_limit` (else twice the
-CPU limit plus 1 s).
+empty, so Python's `input()` fails. It starts in an empty folder,
+`/box/run`, and only what it prints or leaves in `/box/out` is kept.
+
+It runs under a CPU limit, `cpu_time_limit` (2 s when no time limit is
+given, none when only the wall clock's is), a wall-clock limit,
+`wall_time_limit` (else twice the CPU limit plus 1 s), and
+`memory_limit` (256 MB when left out), which counts the files it writes
+too. Java, Kotlin, JavaScript, TypeScript, C#, R and Ruby get 16 to 72 MB
+more for their runtime, so `memory_kb` may read above the limit.
+
+`entry` names the file a program starts from. Left out, it is the only
+file of the language, or of several:
+
+| Language | The one file that | Else, of the files at the top, the one named |
+|---|---|---|
+| C, C++, Rust | defines `main` | `main`, if it defines `main` |
+| Java, Kotlin | declares `static void main`, `fun main` | `Main`, if it declares it |
+| C# | declares `static Main` | `Main`, which may hold top-level statements |
+| Python | checks `__name__ == "__main__"` | `main` |
+| R, Ruby, notebooks | | `main` |
+| JavaScript, TypeScript | | `main`, or `index` when there is no `main` |
+
+Capitals in the name don't matter. When that leaves none, the program does
+not compile, and `log` says what to do. In a program of several items, such
+as a harness and a contestant's code, a name decides nothing, since a
+contestant's `main.py` could start in the harness's place: name the `entry`.
 
 A program that asks for `gpus` gets the machine's NVIDIA GPUs in its box:
 `/dev/nvidiactl`, `/dev/nvidia-uvm` and each `/dev/nvidia<N>`, with the
@@ -28,10 +51,26 @@ one never waits: once the other program has ended, reading gives what is
 left and then the end, and writing fails, as on any pipe.
 
 exec reports facts, never a verdict. A program's `ended` is `finished`,
-`time_limit`, `memory_limit`, `output_limit` or `crashed`, and exec gives
-its time and memory too; nothing runs on `compile_error`. A step's
-`outcome` is what the backend reads: `finished`, `unfinished` (the `one`
-form's program did not finish) or `compile_error`.
+`time_limit`, `memory_limit`, `output_limit` or `crashed` (any exit code
+but 0, or a signal), and exec gives its time and memory too; nothing runs
+on `compile_error`. A step's `outcome` is what the backend reads:
+`finished`, `unfinished` (the `one` form's program did not finish) or
+`compile_error`.
+
+In the `programs` form, a program that goes over a limit always stops the
+others, and one with `stops_others` stops them however it ends. A stopped
+program is `crashed`, and `stopped_by` names the one that stopped it; it
+is `wall_clock` for one its own wall clock stopped, which is
+`time_limit`. `signal` is the signal that ended a program, `ended_at` when
+it ended, and `facts` all of this as one JSON file.
+
+Two texts say what went wrong. `log` is what the compiler printed, up to
+64 KB, the same for every run. `stderr` is the last 4 KB of what the
+program wrote to standard error, crashed or not: a Python traceback, say.
+It is left out when there is none, and says so when its start was cut.
+A program can write anything there that it can read, hidden test data
+included, so it is never part of `log` or `facts`, and a workflow should
+show it to contestants only for runs whose data they may see.
 
 Every program gets an empty, writable outbox, `/box/out`. Its `output` is
 a folder holding `stdout`, what it printed, and every plain file and
@@ -49,10 +88,13 @@ A program given a manifest declares values under `values:`, each read
 from the file of its name at the top of its outbox: a `number`, a `text`,
 or an `outcome`, one word of those it lists, each with a colour, such as
 `{type: outcome, outcomes: {accepted: green, wrong_answer: red}}`, the
-colours those of the primitive schema's `$defs/colour`. They are read only
-when it finished; otherwise, or when one does not hold, there are none and
-`values_error` says why (`<name>.values_error` in the `programs` form).
-That never fails the step.
+colours those of the primitive schema's `$defs/colour`. So a checker that
+declares a `verdict` and a `score` writes `/box/out/verdict`, holding
+`accepted`, and `/box/out/score`, holding `0.5`, and ends with exit code 0.
+No value may have the name of an output of exec's own, such as `log`. They
+are read only when it finished; otherwise, or when one does not hold, there
+are none and `values_error` says why (`<name>.values_error` in the
+`programs` form). That never fails the step.
 
 Its image is the one every grading job runs in: the runner's job
 container, run as root, with git, git-lfs and node for the job's
