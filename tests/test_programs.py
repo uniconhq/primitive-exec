@@ -25,7 +25,7 @@ import pytest
 from exec import box, inputs, programs, report, shared
 from exec.compile import cache
 from exec.compile.environment import LockedSet
-from exec.tail import Tail
+from exec.excerpt import Excerpt
 from support import (
     BOX_USERS,
     CACHE_CAP_BYTES,
@@ -439,7 +439,7 @@ def test_a_program_stopped_while_its_box_starts_is_stopped(tmp_path: Path) -> No
         )
         reading, writing = os.pipe()
         os.close(writing)
-        errors = Tail(reading)
+        errors = Excerpt(reading)
         return box.Program(keeper, -1, errors, tmp_path, "the program b")  # type: ignore[arg-type]
 
     with pytest.raises(shared.PrimitiveError, match="could not run the program b"):

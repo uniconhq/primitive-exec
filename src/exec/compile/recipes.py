@@ -43,6 +43,8 @@ CPUs from `/sys`, which a box does not have, and aborts."""
 JAVA = {"JAVA_HOME": "/env/lib/jvm"}
 """What conda's activation of the locked JDK would set."""
 JVM_HEADROOM_KB = 40 * 1024
+NODE_OUTPUT = "/usr/local/lib/unicon-node-output.js"
+"""`src/node-output.js` in the image, which every box sees."""
 NODE_HEADROOM_KB = 64 * 1024
 """The memory a box gets beside the run's limit, for a runtime whose own
 start takes it."""
@@ -261,7 +263,7 @@ def node_run(launch: Launch) -> list[str]:
     # at 128, 256 and 512 MB; with the heap at the limit it ran to the end,
     # its peak within the box's headroom for Node.
     heap = f"--max-old-space-size={max(16, launch.memory_mb)}"
-    return unpacked_run("node", heap)(launch)
+    return unpacked_run("node", heap, f"--require={NODE_OUTPUT}")(launch)
 
 
 def dotnet_run(launch: Launch) -> list[str]:

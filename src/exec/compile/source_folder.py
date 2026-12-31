@@ -79,7 +79,7 @@ def prepare_folder(
         copy_file(origins[path], source / path)
     sources = [path for path in files if path.endswith(own.extensions)]
     if entry is None:
-        entry = find_entry(source, sources, own, deadline, len(program) == 1)
+        entry = find_entry(source, sources, own, deadline, one_item=len(program) == 1)
     elif entry not in sources:
         raise CompileError(
             f"{entry}, the file to start from, is not a {own.name} source file"
@@ -165,14 +165,16 @@ def find_entry(
     sources: list[str],
     own: Recipe,
     deadline: float = math.inf,
-    one_item: bool = True,
+    *,
+    one_item: bool,
 ) -> str:
     """The entry when none was named: the one source, or the one that holds
     main, for a language whose recipe tells, or else the one named main.
 
-    A name starts nothing in a program of several items, such as an
-    organiser's harness and a contestant's code: the contestant could give
-    a file that name and have it start in the harness's place.
+    A program of several items, such as an organiser's harness and a
+    contestant's code, names its entry, or a file of the contestant's that
+    holds main starts when the harness holds none. A name starts nothing
+    there, or one named main would too.
     """
     name = own.name
     if not sources:
@@ -194,7 +196,7 @@ def find_entry(
         return named
     raise CompileError(
         f"Unicon can't tell which file starts: {start_unclear(sources, holders, own)}."
-        f" {start_advice(bool(holders), own, one_item)}"
+        f" {start_advice(sources, bool(holders), own, one_item)}"
     )
 
 
@@ -202,14 +204,17 @@ def named_main(sources: list[str], own: Recipe) -> str | None:
     """The one source at the program's top of the first of the recipe's
     `start_names` that any has, in capitals or not."""
     for name in own.start_names:
-        found = [
-            path
-            for path in sources
-            if "/" not in path and PurePosixPath(path).stem.casefold() == name
-        ]
-        if found:
+        if found := all_named(name, sources):
             return found[0] if len(found) == 1 else None
     return None
+
+
+def all_named(name: str, sources: list[str]) -> list[str]:
+    return [
+        path
+        for path in sources
+        if "/" not in path and PurePosixPath(path).stem.casefold() == name
+    ]
 
 
 def start_unclear(sources: list[str], holders: list[str], own: Recipe) -> str:
@@ -224,11 +229,16 @@ def start_unclear(sources: list[str], holders: list[str], own: Recipe) -> str:
     return f"{shown} each {many}"
 
 
-def start_advice(held: bool, own: Recipe, one_item: bool) -> str:
+def start_advice(sources: list[str], held: bool, own: Recipe, one_item: bool) -> str:
     """What a contestant can do about it, who may have nowhere to name a
     file to start from."""
     if own.needs_mark and not held:
         return "Put it in the file that starts."
+    if one_item and (mains := all_named("main", sources)):
+        return (
+            "Name only one file main, the one that starts: now"
+            f" {', '.join(mains)} {'has' if len(mains) == 1 else 'have'} that name."
+        )
     if one_item:
         return (
             f"Name the starting file {own.start_file}, outside any folder, or send one"

@@ -30,7 +30,7 @@ from exec import box, inputs, programs, report, shared
 from exec.compile import cache, recipes
 from exec.compile.build import Built
 from exec.compile.environment import LockedSet, Toolchain
-from exec.tail import Tail
+from exec.excerpt import Excerpt
 from support import (
     BOX_USERS,
     CACHE_CAP_BYTES,
@@ -1459,7 +1459,7 @@ def test_a_flood_of_standard_error_costs_a_program_nothing_but_its_time(
     outputs = complain("warn", "flood")
     quiet, flood = outputs["warn"], outputs["flood"]
     assert flood["ended"] == "finished"
-    assert flood["stderr"].startswith("[the start was cut: ")
+    assert re.search(r"^x+\n\[\d{10} bytes left out\]\nx+$", flood["stderr"], re.M)
     assert flood["stderr"].endswith("x\nthe last line\n")
     assert len(flood["stderr"]) < 4200
     # What is in the pipe, 64 KB and what the kernel is yet to count as freed,
@@ -1477,7 +1477,7 @@ def test_the_time_limit_holds_while_a_program_writes(complain: Any) -> None:
 def test_the_output_limit_holds_whatever_went_to_standard_error(complain: Any) -> None:
     outputs = complain("both", cpu_time_limit=5)["both"]
     assert outputs["ended"] == "output_limit"
-    assert outputs["stderr"].startswith("[the start was cut: 9")
+    assert " bytes left out]\n" in outputs["stderr"]
     assert outputs["stderr"].endswith("BrokenPipeError: [Errno 32] Broken pipe\n")
 
 
@@ -1529,7 +1529,7 @@ def test_isolates_own_error_is_the_steps_and_never_a_programs_words(
     os.write(writing, b"the hidden answer")
     os.close(writing)
     keeper: Any = subprocess.Popen(["sleep", "60"], stdout=subprocess.PIPE)
-    program = box.Program(keeper, -1, Tail(reading), tmp_path, "the program")
+    program = box.Program(keeper, -1, Excerpt(reading), tmp_path, "the program")
     keeper.kill()
     with pytest.raises(shared.PrimitiveError) as raised:
         program.wait()

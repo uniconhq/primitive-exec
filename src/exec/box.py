@@ -20,9 +20,9 @@ from pathlib import Path
 from typing import IO, Literal
 
 from exec.compile.recipes import Recipe
+from exec.excerpt import Excerpt
 from exec.inputs import Entry
 from exec.shared import PrimitiveError, form
-from exec.tail import Tail
 
 DATA_MODE = 0o444
 DATA = "/data"
@@ -193,7 +193,7 @@ class Program:
         self,
         keeper: subprocess.Popen[bytes],
         events: int,
-        errors: Tail,
+        errors: Excerpt,
         scratch: Path,
         what: str,
     ) -> None:
@@ -291,7 +291,7 @@ class Box:
             ) from error
         finally:
             os.close(writing)
-        errors = Tail(reading)
+        errors = Excerpt(reading)
         self._program = Program(keeper, self._events, errors, self._scratch, what)
         return self._program
 
@@ -300,8 +300,8 @@ class Box:
         return os.statvfs(self.folder).f_ffree == 0
 
     def stderr(self) -> str:
-        """The end of what the program wrote to standard error, once it has
-        ended."""
+        """What the program wrote to standard error, or its start and its end,
+        once it has ended."""
         return "" if self._program is None else self._program.errors.text()
 
     def close(self) -> None:
@@ -483,7 +483,7 @@ def isolate_said(code: int, said: str | bytes) -> str:
     return f"it exited with code {code} and said nothing"
 
 
-def check_isolate(code: int, found: dict[str, str], errors: Tail, what: str) -> None:
+def check_isolate(code: int, found: dict[str, str], errors: Excerpt, what: str) -> None:
     """Refuse the step when isolate itself failed to run `what`. isolate
     shares its standard error with the program, but its meta file has its
     message once it has read where that is: with none there and an exit of

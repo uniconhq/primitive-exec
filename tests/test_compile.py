@@ -566,7 +566,9 @@ def test_find_entry(
     folder = make_folder(tmp_path / "f", files)
     own = recipes.recipe(language)
     sources = [name for name in files if name.endswith(own.extensions)]
-    assert source_folder.find_entry(folder, sorted(sources), own) == entry
+    assert (
+        source_folder.find_entry(folder, sorted(sources), own, one_item=True) == entry
+    )
 
 
 @pytest.mark.parametrize(
@@ -588,7 +590,22 @@ def test_find_entry(
             "ruby",
             "holds 2 Ruby files. Name the starting file main.rb,",
         ),
-        ({"main.js": "", "main.mjs": "", "index.js": ""}, "javascript", "main.js"),
+        (
+            {"main.js": "", "main.mjs": "", "index.js": ""},
+            "javascript",
+            "3 JavaScript files. Name only one file main, the one that starts: now"
+            " main.js, main.mjs have that name.",
+        ),
+        (
+            {"Main.py": "", "main.py": ""},
+            "python",
+            "Name only one file main, the one that starts: now Main.py, main.py have",
+        ),
+        (
+            {"index.js": "", "index.mjs": ""},
+            "javascript",
+            "Name the starting file main.js, outside any folder, or send one file.",
+        ),
         ({"index.rb": "", "b.rb": ""}, "ruby", "Name the starting file main.rb"),
         (
             {"src/main.py": "", "src/b.py": ""},
@@ -600,7 +617,8 @@ def test_find_entry(
         (
             {"main.c": "", "a.c": "int main() {}", "b.c": "int main() {}"},
             "c",
-            "a.c, b.c each define main",
+            "a.c, b.c each define main. Name only one file main, the one that starts:"
+            " now main.c has that name.",
         ),
     ],
 )
@@ -614,7 +632,7 @@ def test_an_entry_that_is_not_clear_is_a_compile_error(
     own = recipes.recipe(language)
     sources = [name for name in files if name.endswith(own.extensions)]
     with pytest.raises(shared.CompileError) as raised:
-        source_folder.find_entry(folder, sorted(sources), own)
+        source_folder.find_entry(folder, sorted(sources), own, one_item=True)
     assert message in str(raised.value)
     assert "entry" not in str(raised.value)
 
@@ -653,7 +671,9 @@ def test_a_file_named_main_starts_where_nothing_else_tells(
     folder = make_folder(tmp_path / "f", files)
     own = recipes.recipe(language)
     sources = [name for name in files if name.endswith(own.extensions)]
-    assert source_folder.find_entry(folder, sorted(sources), own) == entry
+    assert (
+        source_folder.find_entry(folder, sorted(sources), own, one_item=True) == entry
+    )
 
 
 @pytest.mark.parametrize(
@@ -682,6 +702,21 @@ def test_a_name_starts_nothing_in_a_program_of_several_items(
     with pytest.raises(shared.CompileError) as raised:
         source_folder.prepare(items, tmp_path / "copy", "python", None)
     assert str(raised.value) == f"Unicon can't tell which file starts: {message}"
+
+
+def test_only_the_entry_keeps_the_start_from_a_contestants_file(
+    tmp_path: Path,
+) -> None:
+    """Which the README and the port's description tell organisers."""
+    harness = make_folder(tmp_path / "h", {"checker.py": "import answer\n"})
+    code = make_folder(tmp_path / "c", {"answer.py": GUARDED})
+
+    def start(entry: str | None) -> str:
+        copy = tmp_path / f"copy-{entry}"
+        return source_folder.prepare((harness, code), copy, "python", entry).entry
+
+    assert start(None) == "answer.py"
+    assert start("checker.py") == "checker.py"
 
 
 @pytest.mark.parametrize(

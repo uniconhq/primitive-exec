@@ -10,7 +10,8 @@ A program is a list of files and folders, put in one folder; a list
 even for one. It reads its data, files or folders, read-only, at
 `/data/<name>`, and every input comes that way: its standard input is
 empty, so Python's `input()` fails. It starts in an empty folder,
-`/box/run`, and only what it prints or leaves in `/box/out` is kept.
+`/box/run`. What it prints and leaves in `/box/out` is kept, and some of
+what it writes to standard error; anything else it writes is lost.
 
 It runs under a CPU limit, `cpu_time_limit` (2 s when no time limit is
 given, none when only the wall clock's is), a wall-clock limit,
@@ -32,9 +33,12 @@ file of the language, or of several:
 | JavaScript, TypeScript | | `main`, or `index` when there is no `main` |
 
 Capitals in the name don't matter. When that leaves none, the program does
-not compile, and `log` says what to do. In a program of several items, such
-as a harness and a contestant's code, a name decides nothing, since a
-contestant's `main.py` could start in the harness's place: name the `entry`.
+not compile, and `log` says what to do.
+
+**With the organiser's and the contestant's files in one program, always
+name the `entry`.** Left out, a contestant's file can become the start: one
+that checks `__name__ == "__main__"` starts in place of an organiser's
+script that doesn't. A name such as `main` decides nothing there.
 
 A program that asks for `gpus` gets the machine's NVIDIA GPUs in its box:
 `/dev/nvidiactl`, `/dev/nvidia-uvm` and each `/dev/nvidia<N>`, with the
@@ -59,15 +63,20 @@ on `compile_error`. A step's `outcome` is what the backend reads:
 
 In the `programs` form, a program that goes over a limit always stops the
 others, and one with `stops_others` stops them however it ends. A stopped
-program is `crashed`, and `stopped_by` names the one that stopped it; it
-is `wall_clock` for one its own wall clock stopped, which is
-`time_limit`. `signal` is the signal that ended a program, `ended_at` when
-it ended, and `facts` all of this as one JSON file.
+program is `crashed`, unless it was over a limit already, such as
+`output_limit` for what it left in its outbox, and `stopped_by` names the
+one that stopped it; it is `wall_clock` for one its own wall clock stopped,
+which is `time_limit`. `signal` is the signal that ended a program,
+`ended_at` when it ended, and `facts` all of this as one JSON file.
 
 Two texts say what went wrong. `log` is what the compiler printed, up to
-64 KB, the same for every run. `stderr` is the last 4 KB of what the
-program wrote to standard error, crashed or not: a Python traceback, say.
-It is left out when there is none, and says so when its start was cut.
+64 KB, the same for every run. `stderr` is what the program wrote to
+standard error, crashed or not: a Python traceback, say. Above 4 KB it is
+the first 1 KB and the last 3 KB, with a line such as
+`[52000 bytes left out]` between, since some languages name an error before
+its trace and others after. There is none when the program wrote nothing.
+Writing it takes CPU time as printing does: for a program that writes a
+million short lines, about a tenth more than if nobody read them.
 A program can write anything there that it can read, hidden test data
 included, so it is never part of `log` or `facts`, and a workflow should
 show it to contestants only for runs whose data they may see.
@@ -91,10 +100,10 @@ or an `outcome`, one word of those it lists, each with a colour, such as
 colours those of the primitive schema's `$defs/colour`. So a checker that
 declares a `verdict` and a `score` writes `/box/out/verdict`, holding
 `accepted`, and `/box/out/score`, holding `0.5`, and ends with exit code 0.
-No value may have the name of an output of exec's own, such as `log`. They
-are read only when it finished; otherwise, or when one does not hold, there
-are none and `values_error` says why (`<name>.values_error` in the
-`programs` form). That never fails the step.
+No value may have the name of an output of exec's own, such as `log` or
+`stderr`. They are read only when it finished; otherwise, or when one does
+not hold, there are none and `values_error` says why (`<name>.values_error`
+in the `programs` form). That never fails the step.
 
 Its image is the one every grading job runs in: the runner's job
 container, run as root, with git, git-lfs and node for the job's
@@ -113,6 +122,7 @@ What is here:
 - `src/exec/`: the Python package the image runs; `prepare.py` lays out
   a step from the job's environment.
 - `src/box-launch.c`: the box launcher every program starts through.
+- `src/node-output.js`: what makes Node wait on what it prints.
 - `Dockerfile`: the image, `ghcr.io/uniconhq/primitive-exec`.
 - `primitive.yaml`: the declaration the backend reads to check workflows. A
   site copies it out of this image. Its `languages` are written from the

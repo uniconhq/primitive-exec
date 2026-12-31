@@ -38,7 +38,7 @@ forms:
       entry:
         type: text
         optional: true
-        description: The file the program starts from; left out, it is the only one of its language, the one that holds main, or the one named main.
+        description: The file the program starts from; left out, it is the only one of its language, the one that holds main, or the one named main (or index, for JavaScript and TypeScript). Always name it when the program has the organiser's and the contestant's files, where a name decides nothing and a contestant's file that holds main could start.
       data:
         type: named_files
         runs: false
@@ -106,7 +106,7 @@ forms:
       stderr:
         type: text
         optional: true
-        description: The last 4 KB of what the program wrote to standard error, such as why it crashed; it can hold anything the program could read, so show it to contestants only for runs whose data they may see.
+        description: What the program wrote to standard error, such as why it crashed, and above 4 KB its first 1 KB and last 3 KB; it can hold anything the program could read, so show it to contestants only for runs whose data they may see.
       outcome:
         type: outcome
         description: Whether the program finished cleanly within its limits, did not (ended says how), or its source did not compile, so nothing ran.
@@ -150,7 +150,7 @@ forms:
           entry:
             type: text
             optional: true
-            description: The file the program starts from; left out, it is the only one of its language, the one that holds main, or the one named main.
+            description: The file the program starts from; left out, it is the only one of its language, the one that holds main, or the one named main (or index, for JavaScript and TypeScript). Always name it when the program has the organiser's and the contestant's files, where a name decides nothing and a contestant's file that holds main could start.
           data:
             type: named_files
             runs: false
@@ -234,7 +234,7 @@ forms:
           stderr:
             type: text
             optional: true
-            description: The last 4 KB of what the program wrote to standard error, such as why it crashed; it can hold anything the program could read, so show it to contestants only for runs whose data they may see.
+            description: What the program wrote to standard error, such as why it crashed, and above 4 KB its first 1 KB and last 3 KB; it can hold anything the program could read, so show it to contestants only for runs whose data they may see.
           facts:
             type: file
             description: The program's facts and the values it wrote, as one JSON file, for a verdict script to read.
@@ -273,7 +273,7 @@ forms:
       entry:
         type: text
         optional: true
-        description: The file the program starts from; left out, it is the only one of its language, the one that holds main, or the one named main.
+        description: The file the program starts from; left out, it is the only one of its language, the one that holds main, or the one named main (or index, for JavaScript and TypeScript). Always name it when the program has the organiser's and the contestant's files, where a name decides nothing and a contestant's file that holds main could start.
     outputs:
       log:
         type: text

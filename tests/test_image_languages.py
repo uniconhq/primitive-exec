@@ -411,6 +411,298 @@ def test_a_file_named_main_starts_and_a_crash_says_why(
         assert ours not in failed["stderr"]
 
 
+LOGS = {
+    "many": """
+for (let i = 0; i < 200000; i++) console.error(`line ${i} ${'x'.repeat(66)}`);
+console.error('the last line');
+""",
+    "exit": """
+let lines = '';
+for (let i = 0; i < 200000; i++) lines += `line ${i}\\n`;
+console.error(lines);
+console.error('the last line');
+process.exit(3);
+""",
+    "worker": """
+import { isMainThread, Worker } from 'node:worker_threads';
+if (isMainThread) new Worker(process.argv[1]!);
+else console.error('the last line');
+""",
+}
+"""What Node writes to a pipe that is full waits in its own memory, and is lost
+when it exits, unless it is told to wait itself."""
+
+
+@pytest.mark.parametrize("case", sorted(LOGS))
+@pytest.mark.parametrize("language", ["javascript", "typescript"])
+def test_node_keeps_no_standard_error_in_its_memory(
+    tmp_path: Path, run_image: RunImage, language: str, case: str
+) -> None:
+    source = LOGS[case]
+    if language == "javascript":
+        source = source.replace("argv[1]!", "argv[1]")
+    name = {"javascript": "main.mjs", "typescript": "main.mts"}[language]
+    outputs = run_batch(
+        run_image,
+        tmp_path / "work",
+        {name: source},
+        language,
+        [("main-log", "")],
+        cpu_time_limit=10,
+        memory_limit=64,
+    )["main-log"]
+    assert outputs["ended"] == ("crashed" if case == "exit" else "finished"), outputs
+    assert outputs["stderr"].endswith("the last line\n")
+    assert outputs["memory_kb"] < 60 * 1024
+
+
+CHILDREN = """
+const { fork, spawn, execFileSync } = require('child_process');
+const [how, kilobytes] = require('fs').readFileSync('/data/input', 'utf8').split(' ');
+if (process.argv[2]) {
+  for (let i = 0; i < kilobytes; i++) console.METHOD('y'.repeat(1023));
+  if (process.send) process.send('answered', () => process.exit(0));
+} else if (how === 'unread') {
+  const child = fork(__filename, ['child'], { silent: true });
+  child.on('message', (said) => console.log(said));
+} else if (how === 'spawn') {
+  const child = spawn(process.execPath, [...process.execArgv, __filename, 'child']);
+  let size = 0;
+  child.STREAM.on('data', (part) => (size += part.length));
+  child.on('close', () => console.log(size));
+} else {
+  const command = [process.execPath, ...process.execArgv, __filename, 'child 2>&1'];
+  const options = { maxBuffer: 1e8 };
+  const all = execFileSync('/bin/sh', ['-c', command.join(' ')], options);
+  console.log(all.length);
+}
+"""
+"""A program whose child writes much, through a pipe of the program's own."""
+
+
+@pytest.mark.parametrize("output", ["stderr", "stdout"])
+def test_what_a_child_of_node_writes_to_its_parent_is_the_parents_to_read(
+    tmp_path: Path, run_image: RunImage, output: str
+) -> None:
+    """A child does not wait on a parent that never reads what it writes, as
+    without exec, and one that is read is read whole."""
+    method = {"stderr": "error", "stdout": "log"}[output]
+    source = CHILDREN.replace("METHOD", method).replace("STREAM", output)
+    said = {f"unread {size}": "answered\n" for size in (50, 300, 2000)}
+    said |= {f"{how} 2000": f"{2000 * 1024}\n" for how in ("spawn", "exec")}
+    work = tmp_path / "work"
+    outputs = run_batch(
+        run_image,
+        work,
+        {"main.js": source},
+        "javascript",
+        [(f"main-{case.replace(' ', '-')}", case) for case in said],
+        cpu_time_limit=5,
+        memory_limit=256,
+    )
+    assert {each["ended"] for each in outputs.values()} == {"finished"}, outputs
+    for case, line in said.items():
+        assert printed(work, outputs[f"main-{case.replace(' ', '-')}"]) == line, case
+
+
+PRINTS = {
+    "log": """
+console.log('y'.repeat(200000));
+console.log('the end');
+process.exit(0);
+""",
+    "write": """
+process.stdout.write('y'.repeat(200000));
+process.stdout.write('\\nthe end\\n');
+process.exit(0);
+""",
+    "pipe": """
+import { Readable } from 'node:stream';
+const parts = Readable.from([...Array(20).fill('y'.repeat(10000)), '\\nthe end\\n']);
+parts.on('end', () => process.exit(0));
+parts.pipe(process.stdout);
+""",
+    "worker": """
+import { isMainThread, Worker } from 'node:worker_threads';
+if (isMainThread) new Worker(process.argv[1]!).on('exit', () => process.exit(0));
+else {
+  console.log('y'.repeat(200000));
+  console.log('the end');
+}
+""",
+    "fork": """
+import { fork } from 'node:child_process';
+if (process.argv[2] === undefined) {
+  process.stdout.write('y'.repeat(100000));
+  fork(process.argv[1]!, ['child']).on('exit', () => {
+    console.log('the end');
+    process.exit(0);
+  });
+} else {
+  console.log('y'.repeat(100000));
+  process.exit(0);
+}
+""",
+}
+"""Ways to print 200,000 characters and a last line, and exit at once."""
+
+
+@pytest.mark.parametrize("language", ["javascript", "typescript"])
+def test_node_loses_nothing_it_printed_before_it_exits(
+    tmp_path: Path, run_image: RunImage, language: str
+) -> None:
+    """Each way several times, since how much a full pipe lost was a race."""
+    name = {"javascript": "main.mjs", "typescript": "main.mts"}[language]
+    whole = "y" * 200_000 + "\nthe end\n"
+    for case, source in PRINTS.items():
+        if language == "javascript":
+            source = source.replace("argv[1]!", "argv[1]")
+        work = tmp_path / case
+        outputs = run_batch(
+            run_image,
+            work,
+            {name: source},
+            language,
+            [(f"main-{n}", "") for n in range(5)],
+            cpu_time_limit=5,
+            memory_limit=256,
+        )
+        ended = {each["ended"] for each in outputs.values()}
+        assert (case, ended) == (case, {"finished"}), outputs
+        lengths = [len(printed(work, each)) for each in outputs.values()]
+        assert (case, lengths) == (case, [len(whole)] * 5)
+        assert {printed(work, each) for each in outputs.values()} == {whole}
+
+
+def test_node_keeps_nothing_it_prints_in_its_memory(
+    tmp_path: Path, run_image: RunImage
+) -> None:
+    """A program that prints faster than it is read waits, and one that prints
+    more than it may ends as one of any other language does."""
+    source = """
+const lines = Number(require('fs').readFileSync('/data/input', 'utf8'));
+for (let i = 0; i < lines; i++) console.log('y'.repeat(99));
+"""
+    outputs = run_batch(
+        run_image,
+        tmp_path / "work",
+        {"main.js": source},
+        "javascript",
+        [*((f"main-{n}", "250000") for n in range(5)), ("main-over", "400000")],
+        cpu_time_limit=10,
+        memory_limit=64,
+    )
+    over = outputs.pop("main-over")
+    assert {each["ended"] for each in outputs.values()} == {"finished"}, outputs
+    for each in outputs.values():
+        assert each["memory_kb"] < 60 * 1024
+        assert len(printed(tmp_path / "work", each)) == 25_000_000
+    assert over["ended"] == "output_limit"
+
+
+TOO_DEEP = {
+    "python-overflow": (
+        "main.py",
+        """
+def down(depth):
+    return across(depth) + 1
+def across(depth):
+    return down(depth + 1) + 1
+print(down(0))
+""",
+        "RecursionError: maximum recursion depth exceeded",
+        True,
+    ),
+    "java-overflow": (
+        "Main.java",
+        """
+public class Main {
+  static int down(int depth) { return down(depth + 1) + 1; }
+  public static void main(String[] args) throws Exception {
+    var deep = new Thread(null, () -> down(0), "deep", 1 << 24);
+    deep.start();
+    deep.join();
+    System.exit(1);
+  }
+}
+""",
+        "java.lang.StackOverflowError",
+        True,
+    ),
+    "csharp-overflow": (
+        "main.cs",
+        """
+var deep = new System.Threading.Thread(() => Deep.Down(0), 1 << 24);
+deep.Start();
+deep.Join();
+static class Deep { public static int Down(int depth) => Down(depth + 1) + 1; }
+""",
+        "Stack overflow.",
+        False,
+    ),
+    "csharp-exception": (
+        "main.cs",
+        """
+Deep.Down(3000);
+static class Deep
+{
+    public static int Down(int depth) =>
+        depth == 0 ? throw new System.Exception("too deep") : Down(depth - 1) + 1;
+}
+""",
+        "System.Exception: too deep",
+        True,
+    ),
+    "javascript-overflow": (
+        "main.js",
+        """
+const down = (depth) => down(depth + 1) + 1;
+console.log(down(0));
+""",
+        "RangeError: Maximum call stack size exceeded",
+        False,
+    ),
+    "javascript-exception": (
+        "main.js",
+        """
+Error.stackTraceLimit = 500;
+const down = (depth) => {
+  if (depth === 0) throw new Error('too deep');
+  return Number.isInteger(Math.sqrt(depth)) ? across(depth) : down(depth - 1);
+};
+const across = (depth) => down(depth - 1);
+down(3000);
+""",
+        "Error: too deep",
+        True,
+    ),
+}
+"""By language and what goes wrong, a program that ends with the trace of many
+calls, the error its runtime names, before the trace or after it, and whether
+the whole is too long to keep: C# and Node fold calls that repeat. The threads
+have stacks of their own size, or the memory limit could come first."""
+
+
+@pytest.mark.parametrize("case", sorted(TOO_DEEP))
+def test_the_error_of_a_long_trace_is_kept(
+    tmp_path: Path, run_image: RunImage, case: str
+) -> None:
+    name, source, error, long = TOO_DEEP[case]
+    outputs = run_batch(
+        run_image,
+        tmp_path / "work",
+        {name: source},
+        case.partition("-")[0],
+        [("main-deep", "")],
+        cpu_time_limit=10,
+        memory_limit=256,
+    )["main-deep"]
+    assert outputs["ended"] == "crashed", outputs
+    assert error in outputs["stderr"]
+    assert (" bytes left out]\n" in outputs["stderr"]) == long
+    assert len(outputs["stderr"].encode()) < 4200
+
+
 KOTLIN_SOLUTION = """
 package task
 

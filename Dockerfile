@@ -32,6 +32,8 @@ COPY src/gpu-shim.c /gpu-shim.c
 RUN mkdir -p /out/usr/local/lib \
     && gcc -O2 -Wall -Wextra -Werror -shared -fPIC \
        -o /out/usr/local/lib/unicon-gpu-shim.so /gpu-shim.c -ldl
+# src/node-output.js, loaded before each program Node runs (see the file).
+COPY src/node-output.js /out/usr/local/lib/unicon-node-output.js
 
 
 FROM isolate AS installer
