@@ -96,12 +96,12 @@ differ only in case.
 A program given a manifest declares values under `values:`, each read
 from the file of its name at the top of its outbox: a `number`, a `text`,
 or an `outcome`, one word of those it lists, each with a colour, such as
-`{type: outcome, outcomes: {accepted: green, wrong_answer: red}}`, the
-colours those of the primitive schema's `$defs/colour`. So a checker that
-declares a `verdict` and a `score` writes `/box/out/verdict`, holding
-`accepted`, and `/box/out/score`, holding `0.5`, and ends with exit code 0.
-No value may have the name of an output of exec's own, such as `log` or
-`stderr`. They are read only when it finished; otherwise, or when one does
+`{type: outcome, outcomes: {accepted: green, wrong_answer: red}}`. The
+colours are `green`, `red`, `amber`, `yellow`, `blue`, `purple` and `grey`.
+So a checker that declares a `verdict` and a `score` writes
+`/box/out/verdict`, holding `accepted`, and `/box/out/score`, holding `0.5`,
+and ends with exit code 0. No value may have the name of an output of exec's
+own, such as `log` or `stderr`. They are read only when it finished; otherwise, or when one does
 not hold, there are none and `values_error` says why (`<name>.values_error`
 in the `programs` form). That never fails the step.
 

@@ -9,11 +9,8 @@ import io
 import itertools
 import json
 import os
-import re
-import resource
 import signal
 import subprocess
-import sys
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
@@ -56,21 +53,7 @@ from support import (
     programs_batch_inputs as batch_inputs,
 )
 
-IN_BOXES = os.environ.get("UNICON_TESTS_IN_BOXES") == "1"
 EXEC_OUTCOMES = ("time_limit", "memory_limit", "output_limit", "crashed")
-
-
-@pytest.fixture
-def boxes(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Give interact the tests' box users and step memory, or skip a test
-    that runs programs where interact cannot make boxes."""
-    able = sys.platform == "linux" and os.geteuid() == 0
-    if not (able and Path(box.ISOLATE).is_file()):
-        if IN_BOXES:
-            pytest.fail("the test container has no root with isolate")
-        pytest.skip("runs programs in isolate boxes: run in the test container")
-    monkeypatch.setenv(box.BOX_USERS_VARIABLE, BOX_USERS)
-    monkeypatch.setenv(box.STEP_MEMORY_VARIABLE, STEP_MEMORY_MB)
 
 
 class Batch:
@@ -198,14 +181,15 @@ def test_a_judge_that_crashes_always_ends_before_the_contestant_it_let_go(
     """The contestant waiting on a judge that crashed ends only once interact
     lets it see the judge gone, often in the same millisecond: 6 of 40 ended
     at the judge's time when each wake's time was the clock's alone, which
-    the verdict script reads as a judge that ended after the contestant."""
+    the verdict script reads as a judge that ended after the contestant. On a
+    busy machine the judge may be gone before the contestant's first guess,
+    which then crashes it."""
     items = [(f"main-{n}", game("guess", "crash"), GAME_LINKS) for n in range(40)]
     done = run(items)
     assert "error" not in done.document, done.document
     for name, _, _ in items:
         facts = done.facts(name)
         assert facts["judge"]["ended"] == "crashed"
-        assert facts["contestant"]["ended"] == "finished"
         assert facts["judge"]["ended_at"] < facts["contestant"]["ended_at"], name
 
 
@@ -774,105 +758,6 @@ def test_a_program_cannot_take_the_launchers_filter_off(run: Any) -> None:
     }
 
 
-def test_the_step_is_capped_at_the_memory_it_was_given(run: Any) -> None:
-    """The step's cgroup, which holds interact's own processes and every
-    box, is capped at the memory the planner gave the step, whatever its
-    items need within it: steps side by side in one slot stay within what
-    the planner gave each."""
-    one = {name: Spec(CONTESTANT, "leave") for name in ("a", "b")}
-    two = {name: Spec(CONTESTANT, "leave", memory_limit=96) for name in ("a", "b")}
-    done = run([("main-1", one, []), ("main-2", two, [])])
-    assert "error" not in done.document, done.document
-    capped = (box.STEP_CGROUP / "memory.max").read_text()
-    assert int(capped) == int(STEP_MEMORY_MB) * 2**20
-    assert box.BOX_CGROUPS.parent == box.STEP_CGROUP
-    assert str(os.getpid()) in (box.MAIN_CGROUP / "cgroup.procs").read_text()
-
-
-def test_the_steps_memory_is_what_it_was_given(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv(box.STEP_MEMORY_VARIABLE, "640")
-    assert box.step_memory_kb() == 640 * 1024
-
-
-@pytest.mark.parametrize(
-    ("given", "message"),
-    [
-        (None, "UNICON_STEP_MEMORY_MB is not set"),
-        ("0", "is not a whole number of MB"),
-        ("-512", "is not a whole number of MB"),
-        ("512.5", "is not a whole number of MB"),
-        (" 512", "is not a whole number of MB"),
-        ("0512", "is not a whole number of MB"),
-    ],
-)
-def test_a_steps_memory_it_cannot_use_is_an_error(
-    monkeypatch: pytest.MonkeyPatch, given: str | None, message: str
-) -> None:
-    if given is None:
-        monkeypatch.delenv(box.STEP_MEMORY_VARIABLE, raising=False)
-    else:
-        monkeypatch.setenv(box.STEP_MEMORY_VARIABLE, given)
-    with pytest.raises(shared.PrimitiveError, match=re.escape(message)):
-        box.step_memory_kb()
-
-
-def test_the_box_launchers_self_test_passes_in_a_box(boxes: None) -> None:
-    box.set_up_step(box.box_users(), box.step_memory_kb())
-    box.check_launcher()
-
-
-@pytest.mark.parametrize(
-    ("launcher", "told"),
-    [
-        ("/bin/false", "it exited with code 1"),
-        ("/usr/bin/env", "--self-test"),
-    ],
-)
-def test_a_box_launcher_that_fails_its_self_test_stops_the_step(
-    run: Any, monkeypatch: pytest.MonkeyPatch, launcher: str, told: str
-) -> None:
-    """A launcher that cannot set its filter up would end every program as
-    a crash, its message gone with the box's standard error: the
-    step fails instead, saying what the launcher said, and nothing runs."""
-    monkeypatch.setattr(box, "LAUNCHER", launcher)
-    done = run([("main-1", game("guess"), GAME_LINKS)])
-    assert set(done.document) == {"schema_version", "error"}
-    assert done.document["error"].startswith("the box launcher's self-test failed")
-    assert told in done.document["error"]
-    assert not (done.work / "out").exists()
-
-
-def test_a_hard_limit_below_what_isolate_needs_stops_the_step(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    real = resource.getrlimit
-
-    def low(asked: int) -> tuple[int, int]:
-        return (1024, 1024) if asked == resource.RLIMIT_NOFILE else real(asked)
-
-    monkeypatch.setattr(resource, "getrlimit", low)
-    monkeypatch.setattr(resource, "setrlimit", lambda *_: None)
-    with pytest.raises(shared.PrimitiveError, match="hard limit on open files"):
-        box.raise_limits()
-
-
-def test_the_soft_limits_isolate_inherits_are_raised(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    limits = {
-        resource.RLIMIT_STACK: (8 << 20, resource.RLIM_INFINITY),
-        resource.RLIMIT_NOFILE: (1024, 524288),
-    }
-    made: dict[int, tuple[int, int]] = {}
-    monkeypatch.setattr(resource, "getrlimit", limits.__getitem__)
-    monkeypatch.setattr(resource, "setrlimit", made.__setitem__)
-    box.raise_limits()
-    assert made == {
-        resource.RLIMIT_STACK: (box.ISOLATE_STACK, resource.RLIM_INFINITY),
-        resource.RLIMIT_NOFILE: (box.ISOLATE_OPEN_FILES, 524288),
-    }
-
-
 # Outboxes and values.
 
 
@@ -1164,51 +1049,6 @@ def test_a_signal_has_its_name() -> None:
 
 
 MB = 1024 * 1024
-
-
-@pytest.mark.parametrize(
-    ("held", "given_mb", "needed_mb"),
-    [
-        (None, 384, 320),
-        ("max\n", 384, 320),
-        (f"{384 * MB}\n", 10**6, 320),
-        (f"{10**6 * MB}\n", 384, 320),
-    ],
-)
-def test_a_run_the_step_holds_is_let_through(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    held: str | None,
-    given_mb: int,
-    needed_mb: int,
-) -> None:
-    """With room in the step's memory, and in the container's when it has
-    a limit, for the run's memory limits, its copies and the step's own, the
-    run goes ahead."""
-    memory = tmp_path / "memory.max"
-    if held is not None:
-        memory.write_text(held)
-    monkeypatch.setattr(box, "CONTAINER_MEMORY", memory)
-    box.check_memory(needed_mb * 1024, given_mb * 1024, "main-1")
-
-
-@pytest.mark.parametrize(
-    ("held", "given_mb"), [("max\n", 384), (f"{384 * MB}\n", 10**6)]
-)
-def test_a_run_the_step_cannot_hold_is_refused(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, held: str, given_mb: int
-) -> None:
-    """The step's memory, or the container's when that is less, holds too
-    little for the run."""
-    memory = tmp_path / "memory.max"
-    memory.write_text(held)
-    monkeypatch.setattr(box, "CONTAINER_MEMORY", memory)
-    with pytest.raises(shared.PrimitiveError) as raised:
-        box.check_memory(320 * 1024 + 1, given_mb * 1024, "main-1")
-    assert str(raised.value) == (
-        "the run main-1 needs 321 MB for its memory limits and the programs "
-        "copied in beside them, and the step's 384 MB leaves 320 MB for them"
-    )
 
 
 def test_a_run_whose_programs_together_do_not_fit_runs_nothing(

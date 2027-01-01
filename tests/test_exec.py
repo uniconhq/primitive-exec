@@ -14,7 +14,6 @@ import re
 import resource
 import stat
 import subprocess
-import sys
 import time
 import traceback
 import zipfile
@@ -56,22 +55,8 @@ from support import (
 )
 from toolchains import FIXTURE, folder_for
 
-IN_BOXES = os.environ.get("UNICON_TESTS_IN_BOXES") == "1"
 """Set in the test container, where a test that runs programs must run:
 there a missing isolate or root fails it rather than skipping it."""
-
-
-@pytest.fixture
-def boxes(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Give exec the tests' box users and step memory, or skip a test that
-    runs programs where exec cannot make boxes."""
-    able = sys.platform == "linux" and os.geteuid() == 0
-    if not (able and Path(box.ISOLATE).is_file()):
-        if IN_BOXES:
-            pytest.fail("the test container has no root with isolate")
-        pytest.skip("runs programs in isolate boxes: run in the test container")
-    monkeypatch.setenv(box.BOX_USERS_VARIABLE, BOX_USERS)
-    monkeypatch.setenv(box.STEP_MEMORY_VARIABLE, STEP_MEMORY_MB)
 
 
 @pytest.fixture
@@ -206,8 +191,8 @@ def test_judge(
 def test_the_declaration_gives_each_word_of_ended_and_outcome_a_colour() -> None:
     """`ended` is an outcome port of exactly the words `judge` gives; the
     step's `outcome` is `finished`, `unfinished` or `compile_error`, and
-    the other forms' `finished` or `compile_error`. Each word has a colour,
-    one the primitive schema lists."""
+    the other forms' `finished` or `compile_error`. Each word has a
+    colour, one of those the README lists."""
     ended = {report.judge(make_run(**changes), code) for changes, code, _ in JUDGED}
     outputs = declaration()["outputs"]
     assert outputs["ended"]["type"] == "outcome"

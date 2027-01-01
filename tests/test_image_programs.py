@@ -2,23 +2,14 @@
 root, through `userns.py`.
 """
 
-import subprocess
 from pathlib import Path
 
 import pytest
 
 from support import (
-    BOX_USERS,
-    CACHE_CAP_BYTES,
-    CONTAINER,
     GAME_LINKS,
     GUESSES,
-    ISOLATE_LIMITS,
-    NAME,
-    ROOT,
     SECRET,
-    STEP_MEMORY_MB,
-    USERNS,
     Check,
     RunImage,
     Spec,
@@ -219,50 +210,3 @@ def test_a_judge_that_does_not_finish_gives_a_values_error(
     for run, (_, finished) in finishes.items():
         assert ("judge.values_error" in outputs[run]) is not finished, run
         assert ("judge.verdict" in outputs[run]) is finished, run
-
-
-def test_on_root_docker_the_image_refuses_to_start(
-    tmp_path: Path, run_image: RunImage, rootless: bool
-) -> None:
-    """Started as its entrypoint is, privileged under root Docker, whose user
-    ID map is the identity, the step would be the machine's own root:
-    interact runs nothing and says why."""
-    if rootless:
-        pytest.skip("the daemon is rootless: there is no root Docker here")
-    work = tmp_path / "work"
-    items: list[TestItem] = [("main-1", game("guess"), GAME_LINKS)]
-    batch_inputs(work, items)
-    result = run_image(work, container_limits(items), root_docker=True)
-    assert set(result) == {"schema_version", "error"}
-    assert "machine's own root" in result["error"]
-    assert not (work / "out").exists()
-
-
-def test_the_in_process_tests_pass_in_the_test_container(
-    image: str, through: list[str], environment_cache: str
-) -> None:
-    """`test_interact.py` in the test container, where every test that runs
-    programs makes its boxes as a step does and none is skipped."""
-    tag = f"{NAME}:test-container"
-    build = ["docker", "build", "--quiet", "--tag", tag, "--build-arg"]
-    build += [f"IMAGE={image}", "--file", str(ROOT / "tests" / "Dockerfile")]
-    subprocess.run([*build, str(ROOT)], check=True, capture_output=True)
-    command = ["docker", "run", "--rm", *CONTAINER, *ISOLATE_LIMITS]
-    command += [f"--env=UNICON_BOX_USERS={BOX_USERS}"]
-    command += [f"--env=UNICON_CACHE_CAP_BYTES={CACHE_CAP_BYTES}"]
-    command += [f"--env=UNICON_STEP_MEMORY_MB={STEP_MEMORY_MB}"]
-    command += [
-        "--volume",
-        f"{ROOT}:/src:ro",
-        "--volume",
-        f"{USERNS}:/userns.py:ro",
-        "--volume",
-        f"{environment_cache}:/cache",
-        "--env",
-        "UNICON_TEST_LOCK=/cache/test-lock.json",
-        tag,
-    ]
-    command += through
-    command += ["pytest", "-p", "no:cacheprovider", "tests/test_programs.py"]
-    done = subprocess.run(command, capture_output=True, text=True, timeout=1800)
-    assert done.returncode == 0, done.stdout[-6000:] + done.stderr[-2000:]

@@ -38,8 +38,6 @@ from exec.compile import (
 from exec.compile.environment import Lock, Toolchain
 from exec.shared import SCHEMA_VERSION, PrimitiveError
 from support import (
-    BOX_USERS,
-    STEP_MEMORY_MB,
     TASK,
     Task,
     attach,
@@ -48,8 +46,6 @@ from support import (
     write_step,
 )
 from toolchains import folder_for
-
-IN_BOXES = os.environ.get("UNICON_TESTS_IN_BOXES") == "1"
 
 SOURCES = {
     "c": (
@@ -1210,19 +1206,6 @@ def test_a_changed_fingerprint_of_the_same_language_compiles_again(
     assert built("a" * 64, "gtest", ("gtest",)).log == f"compiled in {'a' * 64}\n"
     assert compiled_in == [tmp_path / name for name in ("a" * 64, "b" * 64, "a" * 64)]
     assert len(list((machine / "programs").iterdir())) == 3
-
-
-@pytest.fixture
-def boxes(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Give exec the tests' box users and step memory, or skip a test that
-    compiles where exec cannot make boxes."""
-    able = sys.platform == "linux" and os.geteuid() == 0
-    if not (able and Path(box.ISOLATE).is_file()):
-        if IN_BOXES:
-            pytest.fail("the test container has no root with isolate")
-        pytest.skip("compiles in isolate boxes: run in the test container")
-    monkeypatch.setenv(box.BOX_USERS_VARIABLE, BOX_USERS)
-    monkeypatch.setenv(box.STEP_MEMORY_VARIABLE, STEP_MEMORY_MB)
 
 
 @pytest.fixture

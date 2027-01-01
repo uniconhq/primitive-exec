@@ -21,9 +21,11 @@ from jsonschema import Draft202012Validator
 
 from support import (
     BOX_NAMESPACE,
+    BOX_USERS,
     NAME,
     ROOT,
     RUN_DOCUMENT,
+    STEP_MEMORY_MB,
     UNPRIVILEGED,
     USERNS,
     Check,
@@ -244,6 +246,21 @@ def environment_cache(
         else:
             os.environ["UNICON_TEST_LOCK"] = previous
         docker("volume", "rm", "--force", volume)
+
+
+@pytest.fixture
+def boxes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give exec the tests' box users and step memory, or skip a test that
+    runs programs where exec cannot make boxes."""
+    from exec import box
+
+    able = sys.platform == "linux" and os.geteuid() == 0
+    if not (able and Path(box.ISOLATE).is_file()):
+        if os.environ.get("UNICON_TESTS_IN_BOXES") == "1":
+            pytest.fail("the test container has no root with isolate")
+        pytest.skip("runs programs in isolate boxes: run in the test container")
+    monkeypatch.setenv(box.BOX_USERS_VARIABLE, BOX_USERS)
+    monkeypatch.setenv(box.STEP_MEMORY_VARIABLE, STEP_MEMORY_MB)
 
 
 @pytest.fixture(autouse=True)
