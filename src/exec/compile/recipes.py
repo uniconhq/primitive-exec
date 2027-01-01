@@ -16,7 +16,6 @@ from exec.compile.shared import (
     CompileError,
     Sources,
     argument,
-    code_only,
     copy_plain,
     write_folder,
 )
@@ -98,15 +97,16 @@ class Format:
 
 @dataclass(frozen=True)
 class Recipe:
-    """One language. `holds_main` tells the file that starts by what it
-    holds, None where nothing does, and `starts_unmarked` says a file may
-    start without it. Of files it does not tell apart, the one named by
-    `start_names` starts. `named` gives a one-file folder the name it is
-    compiled under, else a plain name of its first extension; `links` are
-    placed beside the program, in exec's copy for the compile and in each
+    """One language. `holds_main` tells the file that starts by what it holds, which
+    people know as `mark`, None where nothing does, and `starts_unmarked` says a file
+    may start without it; where it is surer of some files than of others, only the
+    surest count. Of files it does not tell apart, the one named by `start_names`
+    starts. `named` gives the only file of a folder the name it is compiled under, else
+    its own; `main_class` tells the class that starts from the file's text and name;
+    `links` are placed beside the program, in exec's copy for the compile and in each
     run's box; `sees` are the image's folders a box shows it beside `/usr`;
-    `out_of_memory` is the exit code its runtime ends with when
-    the program ran out of its memory.
+    `out_of_memory` is the exit code its runtime ends with when the program ran out of
+    its memory.
 
     `tool` is its toolchain's conda-forge package, or `uses` the language
     whose toolchain it takes; `tool_name` is the tool as people know it, where
@@ -132,11 +132,11 @@ class Recipe:
     editions: tuple[str, ...] = ()
     companion: str | None = None
     packages: Literal["pypi", "r", "maven", "npm"] | None = None
-    holds_main: Callable[[str], bool] | None = None
-    mains: tuple[str, str] = ("", "")
+    holds_main: Callable[[str], int] | None = None
+    mark: str | None = None
     starts_unmarked: bool = False
     start_names: tuple[str, ...] = ("main",)
-    named: Callable[[Path], tuple[str, str | None]] | None = None
+    named: Callable[[str], str] | None = None
     main_class: Callable[[str, str], str | None] | None = None
     alone: bool = False
     prepared: Callable[[Sources, Path], Sources] | None = None
@@ -200,13 +200,16 @@ def nothing(_: Compile) -> None:
     return None
 
 
-def every_source(tool_name: str, *options: str) -> Callable[[Compile], list[str]]:
+def every_source(tool_name: str, option: str) -> Callable[[Compile], list[str]]:
     """For a checker that takes one file: run it over each source in turn,
     stopping at the first that fails."""
 
     def command(c: Compile) -> list[str]:
-        loop = f'for f; do {tool_name} {" ".join(options)} "$f" || exit; done'
-        return ["/bin/sh", "-c", loop, "sh", *map(argument, c.sources.sources)]
+        files = [argument(each) for each in c.sources.sources]
+        if len(files) == 1:
+            return [tool_name, option, *files]
+        loop = f'for f; do {tool_name} {option} "$f" || exit; done'
+        return ["/bin/sh", "-c", loop, "sh", *files]
 
     return command
 
@@ -286,10 +289,6 @@ def held_jar(c: Compile, target: Path) -> None:
         raise CompileError("the compiler wrote no program") from None
 
 
-def checked_main(java_text: str) -> bool:
-    return java.java_holds_main(code_only(java_text, "java"))
-
-
 RECIPES: dict[str, Recipe] = {
     "c": Recipe(
         "C",
@@ -302,8 +301,8 @@ RECIPES: dict[str, Recipe] = {
         tool_name="gcc",
         versions=("16",),
         memory_mb=192,
-        holds_main=lambda text: native.c_holds_main(code_only(text, "c")),
-        mains=("defines main", "define main"),
+        holds_main=native.c_holds_main,
+        mark="main",
         alone=True,
         uses_folder=packages,
     ),
@@ -318,8 +317,8 @@ RECIPES: dict[str, Recipe] = {
         tool_name="gcc",
         versions=("16",),
         memory_mb=704,
-        holds_main=lambda text: native.c_holds_main(code_only(text, "c")),
-        mains=("defines main", "define main"),
+        holds_main=native.c_holds_main,
+        mark="main",
         alone=True,
         uses_folder=packages,
     ),
@@ -335,10 +334,10 @@ RECIPES: dict[str, Recipe] = {
         versions=("25",),
         packages="maven",
         memory_mb=256,
-        holds_main=checked_main,
-        mains=("declares static void main", "declare static void main"),
-        named=java.single_name,
-        main_class=java.entry_class,
+        holds_main=java.java_holds_main,
+        mark="void main",
+        named=java.java_file_name,
+        main_class=java.java_class,
         made=("classes",),
         compile_env=JAVA,
         run_env=JAVA,
@@ -359,8 +358,8 @@ RECIPES: dict[str, Recipe] = {
         companion="java",  # a JVM runs what it compiles
         packages="maven",
         memory_mb=1600,
-        holds_main=lambda text: java.kotlin_holds_main(code_only(text, "java")),
-        mains=("declares fun main", "declare fun main"),
+        holds_main=java.kotlin_holds_main,
+        mark="fun main",
         main_class=java.kotlin_class,
         compile_env={**JAVA, "CONDA_PREFIX": "/env"},
         run_env=JAVA,
@@ -379,7 +378,7 @@ RECIPES: dict[str, Recipe] = {
         packages="pypi",
         memory_mb=128,
         holds_main=lambda text: python.PYTHON_MAIN.search(text) is not None,
-        mains=('checks __name__ == "__main__"', 'check __name__ == "__main__"'),
+        mark='if __name__ == "__main__"',
         starts_unmarked=True,
         run_env=THREADS,
     ),
@@ -441,10 +440,10 @@ RECIPES: dict[str, Recipe] = {
         tool_name=".NET",
         versions=("10.0",),
         memory_mb=128,
-        holds_main=lambda text: dotnet.holds_main(code_only(text, "java")),
-        mains=("declares static Main", "declare static Main"),
+        holds_main=dotnet.holds_main,
+        mark="static Main",
         starts_unmarked=True,  # by its top-level statements
-        main_class=lambda text, _: dotnet.main_type(code_only(text, "java")),
+        main_class=lambda text, _: dotnet.main_type(text),
         compile_env=DOTNET,
         run_env=DOTNET,
         headroom_kb=32 * 1024,
@@ -461,8 +460,8 @@ RECIPES: dict[str, Recipe] = {
         editions=("2024", "2021", "2018", "2015"),
         companion="c",  # gcc links it, since the image has no linker
         memory_mb=256,
-        holds_main=lambda text: native.rust_holds_main(code_only(text, "c")),
-        mains=("defines fn main", "define fn main"),
+        holds_main=native.rust_holds_main,
+        mark="fn main",
     ),
     "r": Recipe(
         "R",

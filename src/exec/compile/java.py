@@ -1,5 +1,5 @@
-"""Java and Kotlin: a source's package and top-level types, the class the
-jar runs, the compilers' command lines, and the jar."""
+"""Java and Kotlin: the class a source starts at, the name it is saved under,
+the compilers' command lines, and the jar."""
 
 import re
 import shutil
@@ -7,6 +7,7 @@ import zipfile
 from pathlib import Path, PurePosixPath
 
 from exec.compile.environment import JAVA_LIBRARIES, Lock
+from exec.compile.mains import JAVA, KOTLIN, NAME, Declared, Main, declared, outermost
 from exec.compile.shared import (
     BINARY_LIMIT,
     CompileError,
@@ -14,30 +15,14 @@ from exec.compile.shared import (
     argument,
     code_only,
     plain_files,
-    read_text,
 )
 
-JAVA_NAME = r"[A-Za-z_$][A-Za-z0-9_$]*"
 JAVA_FILE_NAME_LIMIT = 200
-"""The longest public class name the source is saved under; a longer one could
-not name a file, so javac is left to refuse it as a compile error."""
-JAVA_PACKAGE = re.compile(
-    rf"^[^\S\n]*package\s+({JAVA_NAME}(?:\s*\.\s*{JAVA_NAME})*)\s*;", re.M
-)
-JAVA_TYPE = r"(?:class|interface|enum|record)\s++"
-JAVA_TOP_LEVEL = re.compile(
-    r"[{}]|(?<![A-Za-z0-9_$])(?:"
-    r"((?:(?:public|abstract|final|sealed|non-sealed|strictfp)\s++)++)"
-    rf"(?:{JAVA_TYPE}({JAVA_NAME}))?|{JAVA_TYPE}({JAVA_NAME}))"
-)
-"""A brace, a run of type modifiers with the type it declares if any, or a
-type declared without modifiers."""
+"""The longest public class name, in bytes, the source is saved under; a longer
+one could not name a file, so javac is left to refuse it as a compile error."""
 KOTLIN_MAIN = re.compile(r"(?<![A-Za-z0-9_$.])fun\s++main\s*+\(")
-KOTLIN_PACKAGE = re.compile(
-    rf"^[^\S\n]*package\s+({JAVA_NAME}(?:\s*\.\s*{JAVA_NAME})*)", re.M
-)
 KOTLIN_JVM_NAME = re.compile(r"@file\s*:\s*JvmName\s*\(")
-KOTLIN_JVM_NAMED = re.compile(rf'@file\s*:\s*JvmName\s*\(\s*"({JAVA_NAME})"\s*\)')
+KOTLIN_JVM_NAMED = re.compile(rf'@file\s*:\s*JvmName\s*\(\s*"({NAME})"\s*\)')
 """Found in the code, its comments and literals blanked, and read from the
 text, where its name is."""
 JAR_UNPACKED = 8 * BINARY_LIMIT
@@ -49,92 +34,72 @@ OUT_OF_MEMORY = 3
 """The exit code of a JVM that ran out of heap, under
 `-XX:+ExitOnOutOfMemoryError`."""
 JVM_THREADS = "-XX:ActiveProcessorCount=2"
-JAVA_MAIN = re.compile(
-    r"(?<![A-Za-z0-9_$])"
-    r"((?:(?:public|protected|private|static|final|synchronized|strictfp)\s++)++)"
-    r"(void\s++main\s*+\()?"
-)
-"""A run of method modifiers, with `void main(` if it follows."""
 
 
-def java_holds_main(code: str) -> bool:
-    """Each match takes a whole run of modifiers, so no run is read twice."""
-    return any(
-        match.group(2) and "static" in match.group(1).split()
-        for match in JAVA_MAIN.finditer(code)
-    )
+def java_mains(source: Declared) -> list[Main]:
+    """The mains a class could start at: the static ones, or where there is
+    none the instance mains, which a helper's own method may only look like."""
+    mains = [main for main in source.mains if "private" not in main.words]
+    return [main for main in mains if "static" in main.words] or mains
 
 
-def java_declarations(text: str) -> tuple[str, list[tuple[str, bool]]]:
-    """A Java source's package and its top-level types, each with whether it
-    is public. Each match takes a whole run of modifiers, so no run is read
-    twice.
-    """
-    code = code_only(text, "java")
-    package_match = JAVA_PACKAGE.search(code)
-    package = re.sub(r"\s", "", package_match.group(1)) if package_match else ""
-    types: list[tuple[str, bool]] = []
-    depth = 0
-    for match in JAVA_TOP_LEVEL.finditer(code):
-        token = match.group()
-        if token == "{":
-            depth += 1
-        elif token == "}":
-            depth = max(0, depth - 1)
-        elif depth == 0 and (name := match.group(2) or match.group(3)):
-            types.append((name, "public" in (match.group(1) or "").split()))
-    return package, types
+def java_holds_main(text: str) -> int:
+    """Surer of a static main (2) than of an instance one (1)."""
+    mains = java_mains(declared(text, JAVA))
+    return 1 + ("static" in mains[0].words) if mains else 0
 
 
-def java_main_class(package: str, types: list[tuple[str, bool]]) -> str:
-    public = [name for name, is_public in types if is_public]
-    names = [name for name, _ in types]
-    if public:
-        main_class = public[0]
-    elif "Main" in names or not names:
-        main_class = "Main"
-    else:
-        main_class = names[0]
-    return f"{package}.{main_class}" if package else main_class
-
-
-def file_name(types: list[tuple[str, bool]]) -> str:
+def java_file_name(text: str) -> str:
     """The name the only file of a folder is compiled under: its public
-    top-level type's, as javac requires."""
-    public = [name for name, is_public in types if is_public]
-    named = public[0] if public and len(public[0]) <= JAVA_FILE_NAME_LIMIT else "Main"
-    return f"{named}.java"
+    top-level type's, as javac requires. A file whose main is in no class is
+    itself the class, which nothing inside may share its name with."""
+    source = declared(text, JAVA)
+    named = next((name for name, public in source.types.items() if public), "Main")
+    if source.in_no_type:
+        named = "Main_" if "Main" in source.types else "Main"
+    return f"{named if len(named.encode()) <= JAVA_FILE_NAME_LIMIT else 'Main'}.java"
 
 
-def kotlin_holds_main(code: str) -> bool:
-    return KOTLIN_MAIN.search(code) is not None
+def java_class(text: str, name: str) -> str:
+    """The class the jar runs: of those that hold a main, or of all when none
+    does, the public one, the one named Main, or the outermost, and of those the
+    first."""
+    source = declared(text, JAVA)
+    if source.in_no_type:
+        return PurePosixPath(name).stem
+    mains = java_mains(source)
+    started = outermost(mains)
+    if started and started.outer:
+        return source.named(started.path("$"))
+    within = (main.within for main in mains)
+    held = {each.name: None for each in within if each and not each.outer}
+    names = held or source.types or {"Main": None}
+    public = (each for each, is_public in source.types.items() if is_public)
+    chosen = (each for each in (*public, "Main", *names) if each in names)
+    return source.named(next(chosen))
+
+
+def kotlin_holds_main(text: str) -> bool:
+    return KOTLIN_MAIN.search(code_only(text, "java")) is not None
 
 
 def kotlin_class(text: str, name: str) -> str:
     """The class kotlinc compiles the file's top-level functions into, named
-    as kotlinc names it."""
+    as kotlinc names it, or the one whose `@JvmStatic` main the file declares
+    when it has none at its top level."""
+    source = declared(text, KOTLIN)
+    static = outermost([main for main in source.mains if main.words])
+    if static and not source.in_no_type:
+        return source.named(static.path("$"))
     code = code_only(text, "java")
-    package_match = KOTLIN_PACKAGE.search(code)
-    package = re.sub(r"\s", "", package_match.group(1)) if package_match else ""
     named = KOTLIN_JVM_NAMED.search(text) if KOTLIN_JVM_NAME.search(code) else None
     if named:
-        facade = named.group(1)
-    else:
-        stem = PurePosixPath(name).name.removesuffix(".kt")
-        part = "".join(each if each.isalnum() else "_" for each in stem) or "_"
-        if "a" <= part[0] <= "z":
-            part = part[0].upper() + part[1:]
-        facade = f"{part}Kt"
-    return f"{package}.{facade}" if package else facade
-
-
-def single_name(path: Path) -> tuple[str, str | None]:
-    package, types = java_declarations(read_text(path))
-    return file_name(types), java_main_class(package, types)
-
-
-def entry_class(text: str, _name: str) -> str:
-    return java_main_class(*java_declarations(text))
+        return source.named(named.group(1))
+    stem = PurePosixPath(name).name.removesuffix(".kt")
+    part = "".join(each if each.isalnum() else "_" for each in stem) or "_"
+    if "a" <= part[0] <= "z":
+        part = part[0].upper() + part[1:]
+    return source.named(f"{part}Kt")
 
 
 def class_path(lock: Lock) -> list[str]:
@@ -199,8 +164,7 @@ def packed(out: Path, sources: Sources, target: Path) -> None:
     main_class = sources.main_class or "Main"
     classes = plain_files(out / "classes")
     if class_file(main_class) not in dict(classes):
-        missing = f"no class named {main_class} to run"
-        raise CompileError(f"{missing}; put main in a public class")
+        raise CompileError(f"javac wrote no class {main_class} to run")
     write_jar(classes, target, main_class)
 
 

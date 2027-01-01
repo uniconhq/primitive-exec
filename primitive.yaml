@@ -287,16 +287,156 @@ forms:
 # Every language, from its recipe in src/exec/compile/recipes.py: run
 # scripts/write_languages.py after a change there. Above, `options: languages`
 # is their names and `values: languages` each one's memory_mb.
+# start: of several files with one of the endings, the only one that holds the
+#   mark starts; else, in a program of one item, the one file outside any folder
+#   with the first of the names that any has, its ending aside, in capitals or
+#   not; with needs_mark, only if it holds the mark too.
+# compile, run: the command lines for a program of one file, with the newest
+#   edition and no packages of the task's own; <memory_limit> is in megabytes. A
+#   C or C++ program with conda packages is linked against them, not -static.
 languages:
-  c: {name: C, tool: gcc, tool_name: gcc, versions: ['16'], memory_mb: 192}
-  cpp: {name: C++, tool: gxx, tool_name: gcc, versions: ['16'], memory_mb: 704}
-  java: {name: Java, tool: openjdk, tool_name: OpenJDK, versions: ['25'], packages: maven, memory_mb: 256}
-  kotlin: {name: Kotlin, tool: kotlin, versions: ['2.4'], companion: java, packages: maven, memory_mb: 1600}
-  python: {name: Python, tool: python, versions: ['3.15'], packages: pypi, memory_mb: 128}
-  ipynb: {name: Jupyter notebook, uses: python, memory_mb: 128}
-  javascript: {name: JavaScript, tool: nodejs, tool_name: Node.js, versions: ['26', '24'], packages: npm, memory_mb: 128}
-  typescript: {name: TypeScript, tool: typescript, versions: ['6.0'], companion: javascript, packages: npm, memory_mb: 704}
-  csharp: {name: C#, tool: dotnet, tool_name: .NET, versions: ['10.0'], memory_mb: 128}
-  rust: {name: Rust, tool: rust, versions: ['1.99'], editions: ['2024', '2021', '2018', '2015'], companion: c, memory_mb: 256}
-  r: {name: R, tool: r-base, versions: ['4.6', '4.5'], packages: r, memory_mb: 512}
-  ruby: {name: Ruby, tool: ruby, versions: ['4.0'], memory_mb: 128}
+  c:
+    name: C
+    tool: gcc
+    tool_name: gcc
+    versions: ['16']
+    memory_mb: 192
+    start:
+      endings: [.c]
+      mark: main
+      needs_mark: true
+      names: [main]
+    compile: gcc -x c -std=gnu17 -fsigned-char -ffp-contract=off -O2 -pipe -pthread -static -DONLINE_JUDGE -iquote . -o /box/out/program main.c -lm
+    run: /box/program
+  cpp:
+    name: C++
+    tool: gxx
+    tool_name: gcc
+    versions: ['16']
+    memory_mb: 704
+    start:
+      endings: [.cpp, .cc, .cxx]
+      mark: main
+      needs_mark: true
+      names: [main]
+    compile: g++ -x c++ -std=gnu++20 -fsigned-char -ffp-contract=off -O2 -pipe -pthread -static -DONLINE_JUDGE -iquote . -o /box/out/program main.cpp -lm
+    run: /box/program
+  java:
+    name: Java
+    tool: openjdk
+    tool_name: OpenJDK
+    versions: ['25']
+    packages: maven
+    memory_mb: 256
+    start:
+      endings: [.java]
+      mark: void main
+      needs_mark: true
+      names: [main]
+    compile: javac -J-Xmx128m -J-XX:+UseSerialGC -J-XX:TieredStopAtLevel=1 -J-XX:-UsePerfData -J-XX:ActiveProcessorCount=2 -encoding UTF-8 -proc:none -Xlint:none -XDsuppressNotes -d /box/out/classes Main.java
+    run: java -Xmx<memory_limit>m -Xss64m -XX:+UseSerialGC -XX:NewRatio=5 -XX:-UsePerfData -XX:+ExitOnOutOfMemoryError -XX:ActiveProcessorCount=2 -Djava.io.tmpdir=. -cp /box/program:/env/lib/java/* Main
+  kotlin:
+    name: Kotlin
+    tool: kotlin
+    versions: ['2.4']
+    companion: java
+    packages: maven
+    memory_mb: 1600
+    start:
+      endings: [.kt]
+      mark: fun main
+      needs_mark: true
+      names: [main]
+    compile: kotlinc -J-Xmx800m -J-XX:ActiveProcessorCount=2 -J-XX:+UseSerialGC -nowarn -d /box/out/main.jar Main.kt
+    run: java -Xmx<memory_limit>m -Xss64m -XX:+UseSerialGC -XX:NewRatio=5 -XX:-UsePerfData -XX:+ExitOnOutOfMemoryError -XX:ActiveProcessorCount=2 -Djava.io.tmpdir=. -cp /box/program:/env/lib/java/*:/env/libexec/kotlin/lib/kotlin-stdlib.jar MainKt
+  python:
+    name: Python
+    tool: python
+    versions: ['3.15']
+    packages: pypi
+    memory_mb: 128
+    start:
+      endings: [.py]
+      mark: if __name__ == "__main__"
+      names: [main]
+    compile: python3 -I -X pycache_prefix=/tmp/pycache -m py_compile main.py
+    run: python3 -s -E -B /box/program/main.py
+  ipynb:
+    name: Jupyter notebook
+    uses: python
+    memory_mb: 128
+    start:
+      endings: [.ipynb]
+      names: [main]
+    compile: python3 -I -X pycache_prefix=/tmp/pycache -m py_compile main.ipynb
+    run: python3 -s -E -B /box/program/main.ipynb
+  javascript:
+    name: JavaScript
+    tool: nodejs
+    tool_name: Node.js
+    versions: ['26', '24']
+    packages: npm
+    memory_mb: 128
+    start:
+      endings: [.js, .mjs, .cjs]
+      names: [main, index]
+    compile: node --check main.js
+    run: node --max-old-space-size=<memory_limit> --require=/usr/local/lib/unicon-node-output.js /box/program/main.js
+  typescript:
+    name: TypeScript
+    tool: typescript
+    versions: ['6.0']
+    companion: javascript
+    packages: npm
+    memory_mb: 704
+    start:
+      endings: [.ts, .mts, .cts]
+      names: [main, index]
+    compile: tsc --outDir /box/out/js --rootDir . --module nodenext --pretty false main.ts
+    run: node --max-old-space-size=<memory_limit> --require=/usr/local/lib/unicon-node-output.js /box/program/main.js
+  csharp:
+    name: C#
+    tool: dotnet
+    tool_name: .NET
+    versions: ['10.0']
+    memory_mb: 128
+    start:
+      endings: [.cs]
+      mark: static Main
+      names: [main]
+    compile: /env/lib/dotnet/dotnet exec /env/lib/dotnet/sdk/*/Roslyn/bincore/csc.dll -nologo -noconfig -optimize+ -target:exe -out:/box/out/main.dll -r:/env/lib/dotnet/packs/Microsoft.NETCore.App.Ref/*/ref/net*/*.dll Main.cs
+    run: /env/lib/dotnet/dotnet /box/program/main.dll
+  rust:
+    name: Rust
+    tool: rust
+    versions: ['1.99']
+    editions: ['2024', '2021', '2018', '2015']
+    companion: c
+    memory_mb: 256
+    start:
+      endings: [.rs]
+      mark: fn main
+      needs_mark: true
+      names: [main]
+    compile: rustc --edition 2024 -O -o /box/out/program main.rs
+    run: /box/program
+  r:
+    name: R
+    tool: r-base
+    versions: ['4.6', '4.5']
+    packages: r
+    memory_mb: 512
+    start:
+      endings: [.R, .r]
+      names: [main]
+    run: Rscript /box/program/main.R
+  ruby:
+    name: Ruby
+    tool: ruby
+    versions: ['4.0']
+    memory_mb: 128
+    start:
+      endings: [.rb]
+      names: [main]
+    compile: ruby -c main.rb
+    run: ruby /box/program/main.rb

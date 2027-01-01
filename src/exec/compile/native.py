@@ -6,7 +6,7 @@ import re
 from pathlib import Path, PurePosixPath
 
 from exec.compile.environment import Lock, tool
-from exec.compile.shared import Sources, argument
+from exec.compile.shared import Sources, argument, code_only
 
 RUST_MAIN = re.compile(r"(?<![\w.:])fn\s++main\s*+\(")
 """A function named `main`: `fn main(`, not a method reached through `.`
@@ -29,12 +29,13 @@ C_AFTER_PARAMETERS_LIMIT = 200
 and that `)` from the `{` of its body, for the file to count as defining main."""
 
 
-def c_holds_main(code: str) -> bool:
-    """Whether C or C++ code, its comments and literals blanked, defines `main`.
+def c_holds_main(text: str) -> bool:
+    """Whether a C or C++ source defines `main`.
 
     Each `main(` is checked against the first `;` or brace after it, found
     once for every `main(` before it, so the code is read in one pass.
     """
+    code = code_only(text, "c")
     stop = closing = -1
     for match in C_MAIN_NAME.finditer(code):
         opened = match.end()
@@ -69,6 +70,10 @@ def command(
         compiler = [tool(folder, "g++"), "-x", "c++", "-std=gnu++20"]
     line = [
         *compiler,
+        # The same answers on ARM as on x86-64, where a plain char is signed
+        # and a multiply and an add are rounded one by one.
+        "-fsigned-char",
+        "-ffp-contract=off",
         "-O2",
         "-pipe",
         # The toolchain's glibc keeps threads in a libpthread of their own,
@@ -105,8 +110,8 @@ def pkg_config_names(folder: Path, packages: list[str]) -> list[str]:
     return sorted(name for name in names if PKG_CONFIG_NAME.fullmatch(name))
 
 
-def rust_holds_main(code: str) -> bool:
-    return RUST_MAIN.search(code) is not None
+def rust_holds_main(text: str) -> bool:
+    return RUST_MAIN.search(code_only(text, "c")) is not None
 
 
 def rust_command(sources: Sources, binary: str, folder: Path, lock: Lock) -> list[str]:

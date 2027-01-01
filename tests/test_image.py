@@ -1294,6 +1294,29 @@ def test_locked_packages_and_named_tools_run_without_network(
     assert printed(work, outputs["locked-tools"]) == expected
 
 
+SAME_ANSWERS = r"""
+#include <stdio.h>
+int main(void) {
+  volatile double a = 1.0 + 0x1p-27, b = -(1.0 + 0x1p-26);
+  char c = (char)200;
+  printf("%d %a\n", c, a * a + b);
+}
+"""
+
+
+@pytest.mark.parametrize("language", ["c", "cpp"])
+def test_a_native_program_gives_the_same_answers_on_each_kind_of_processor(
+    tmp_path: Path, run_image: RunImage, language: str
+) -> None:
+    """gcc's own defaults differ: on ARM a plain char holds no negative
+    number, and a multiply and an add round once, so this would say
+    `200 0x1p-54`."""
+    work = tmp_path / "work"
+    batch_inputs(work, SAME_ANSWERS, [("main-same", "")], language=language)
+    outputs = by_run(run_image(work))
+    assert printed(work, outputs["main-same"]) == "-56 0x0p+0\n"
+
+
 def test_a_missing_toolchain_archive_is_a_step_fault(
     tmp_path: Path, run_image: RunImage
 ) -> None:

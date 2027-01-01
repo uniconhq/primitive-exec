@@ -2,9 +2,9 @@
 the folder program of the assembly it writes."""
 
 import json
-import re
 from pathlib import Path
 
+from exec.compile.mains import CSHARP, declared, outermost
 from exec.compile.shared import (
     CompileError,
     Sources,
@@ -18,54 +18,18 @@ ASSEMBLY = "main.dll"
 CONFIG = "main.runtimeconfig.json"
 """What `dotnet main.dll` reads the runtime to start from."""
 FRAMEWORK = "Microsoft.NETCore.App"
-CSHARP_MAIN = re.compile(
-    r"(?<![A-Za-z0-9_])static\s++(?:async\s++)?(?:void|int|Task(?:\s*+<\s*+int\s*+>)?)"
-    r"\s++Main\s*+\("
-)
-"""A `static` `Main` a program can start from, as C# allows it to return."""
-CSHARP_NAME = r"@?[A-Za-z_][A-Za-z0-9_]*"
-CSHARP_SCOPE = re.compile(
-    r"[{};]"
-    rf"|(?<![A-Za-z0-9_@.])namespace\s++({CSHARP_NAME}(?:\s*+\.\s*+{CSHARP_NAME})*+)"
-    rf"|(?<![A-Za-z0-9_@.])(?:class|struct|interface|record)\s++"
-    rf"(?:(?:class|struct)\s++)?({CSHARP_NAME})"
-    rf"|({CSHARP_MAIN.pattern})"
-)
 
 
-def holds_main(code: str) -> bool:
-    return CSHARP_MAIN.search(code) is not None
+def main_type(text: str) -> str | None:
+    """The type whose `static Main` the program starts at, named as `-main:`
+    takes it."""
+    source = declared(text, CSHARP)
+    within = outermost([main for main in source.mains if main.words])
+    return source.named(within.path(".")) if within else None
 
 
-def main_type(code: str) -> str | None:
-    """The type whose `static Main` the code declares first, named as
-    `-main:` takes it. A namespace ended by `;` holds the rest of the file.
-    Each match is one token, so nothing is read twice."""
-    scopes: list[tuple[str, bool] | None] = []
-    outer: list[str] = []
-    pending: tuple[str, bool] | None = None
-    for match in CSHARP_SCOPE.finditer(code):
-        token = match.group()
-        if token == "{":
-            scopes.append(pending)
-            pending = None
-        elif token == "}":
-            if scopes:
-                scopes.pop()
-            pending = None
-        elif token == ";":
-            if pending is not None and not pending[1] and not scopes:
-                outer = [pending[0]]
-            pending = None
-        elif match.group(1) or match.group(2):
-            name = re.sub(r"[\s@]", "", match.group(1) or match.group(2))
-            pending = (name, match.group(2) is not None)
-        else:
-            held = [each for each in scopes if each is not None]
-            if not any(is_type for _, is_type in held):
-                return None
-            return ".".join([*outer, *(name for name, _ in held)])
-    return None
+def holds_main(text: str) -> bool:
+    return any(main.words for main in declared(text, CSHARP).mains)
 
 
 def dotnet_folder(folder: Path) -> Path:

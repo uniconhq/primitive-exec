@@ -29,6 +29,7 @@ from exec.compile import (
     dotnet,
     environment,
     java,
+    mains,
     native,
     notebook,
     recipes,
@@ -201,7 +202,60 @@ def test_java_declarations(
     text: str, package: str, types: list[tuple[str, bool]]
 ) -> None:
     """Only top-level types count, and comments and strings never do."""
-    assert java.java_declarations(text) == (package, types)
+    source = mains.declared(text, mains.JAVA)
+    assert (source.package, list(source.types.items())) == (package, types)
+
+
+HOLDS_MAIN = "public static void main(String[] a) {}"
+
+
+@pytest.mark.parametrize(
+    ("text", "file", "starts"),
+    [
+        (f"class Node {{}}\nclass Solution {{ {HOLDS_MAIN} }}", "Main", "Solution"),
+        (f"public record P(int x) {{}} class S {{ {HOLDS_MAIN} }}", "P", "S"),
+        (f"package a.b; enum E {{ ONE; {HOLDS_MAIN} }}", "Main", "a.b.E"),
+        ("interface Shape {} interface Go { static void main() {} }", "Main", "Go"),
+        ("class A { static class B { static void main() {} } }", "Main", "A$B"),
+        ("class Größe {} class Lösung { static void main() {} }", "Main", "Lösung"),
+        ("record P(int x) {}\nvoid main() {}", "Main", "Main"),
+        ("public record P(int x) {}\nvoid main() {}", "Main", "Main"),
+        ("void main() {}\nclass Main {}", "Main_", "Main_"),
+        ("class Node {} class Solution { void main() {} }", "Main", "Solution"),
+        (f"class Menu {{ void main() {{}} }} class S {{ {HOLDS_MAIN} }}", "Main", "S"),
+        ("class A { private void main() {} } class B { void main() {} }", "Main", "B"),
+        # Of several that hold a main, and where none seems to.
+        (f"class A {{ {HOLDS_MAIN} }} class B {{ {HOLDS_MAIN} }}", "Main", "A"),
+        (f"class A {{ {HOLDS_MAIN} }} class Main {{ {HOLDS_MAIN} }}", "Main", "Main"),
+        (
+            f"class Main {{ {HOLDS_MAIN} }} public class B {{ {HOLDS_MAIN} }}",
+            "B",
+            "B",
+        ),
+        (
+            f"class A {{ private static class B {{ {HOLDS_MAIN} }} {HOLDS_MAIN} }}",
+            "Main",
+            "A",
+        ),
+        (
+            f"class A {{ class B {{ class C {{ {HOLDS_MAIN} }} }}"
+            f" class D {{ {HOLDS_MAIN} }} class E {{ {HOLDS_MAIN} }} }}",
+            "Main",
+            "A$D",
+        ),
+        ("class Node {} class Main extends Library {}", "Main", "Main"),
+        ("class Node {} public class Main extends Library {}", "Main", "Main"),
+    ],
+)
+def test_the_class_a_java_file_starts_is_the_one_that_holds_main(
+    tmp_path: Path, text: str, file: str, starts: str
+) -> None:
+    """Whatever its name, its kind or its place in the file, which is saved
+    under the one name javac takes for it."""
+    origin = tmp_path / "given.java"
+    origin.write_text(text)
+    own = recipes.recipe("java")
+    assert source_folder.single_file(origin, own) == (f"{file}.java", starts)
 
 
 @pytest.mark.parametrize(
@@ -212,13 +266,34 @@ def test_java_declarations(
         ('@file:JvmName("Run")\npackage a\nfun main() {}\n', "x.kt", "a.Run"),
         ('// @file:JvmName("Run")\nfun main() {}\n', "x.kt", "XKt"),
         ("fun main() {}\n", "1st.kt", "1stKt"),
+        ("package a\nclass P(val x: Int)\nfun main() {}\n", "x.kt", "a.XKt"),
+        ("package a\nobject App { @JvmStatic fun main() {} }\n", "x.kt", "a.App"),
+        (
+            "class App(val x: Int) { companion object {\n"
+            "  @JvmStatic fun main(args: Array<String>) {} } }\n",
+            "x.kt",
+            "App",
+        ),
+        (
+            "object App { object Try { @JvmStatic fun main() {} }\n"
+            "  @JvmStatic fun main() {} }\n",
+            "x.kt",
+            "App",
+        ),
+        (
+            "object App { @JvmStatic fun main() {} }\nfun main() {}\n",
+            "x.kt",
+            "XKt",
+        ),
+        ("object App { @JvmStatic val x = 1\nfun main() {} }\n", "x.kt", "XKt"),
     ],
 )
 def test_the_class_a_kotlin_entry_runs_is_its_files(
     text: str, name: str, found: str
 ) -> None:
     """As kotlinc names a file's class: by its `@file:JvmName`, never one in
-    a comment, or else by its file's name, with its package."""
+    a comment, or else by its file's name, with its package. A file with no
+    main outside a type starts the type whose `@JvmStatic` main it holds."""
     assert java.kotlin_class(text, name) == found
 
 
@@ -239,15 +314,25 @@ def test_the_class_a_kotlin_entry_runs_is_its_files(
             "class Q { void M() { } }\nclass P { public static async Task Main() {} }",
             "P",
         ),
+        (
+            "class P { class Try { static void Main() {} } static void Main() {} }",
+            "P",
+        ),
+        (
+            "namespace A.B { class P { static void Main() {} } }\n"
+            "class Q { static void Main() {} }",
+            "A.B.P",
+        ),
         ('System.Console.WriteLine("top-level");', None),
     ],
 )
 def test_the_type_a_csharp_entry_runs_holds_its_main(
     code: str, found: str | None
 ) -> None:
-    """The first type the entry declares `static Main` in, with its
-    namespaces and the types around it, file-scoped namespaces too."""
-    assert dotnet.main_type(shared.code_only(code, "java")) == found
+    """The outermost type the entry declares `static Main` in, and of those the
+    first, with its namespaces and the types around it, file-scoped namespaces
+    too."""
+    assert dotnet.main_type(code) == found
 
 
 def test_a_c_program_links_the_tasks_own_conda_packages_through_pkg_config(
@@ -343,7 +428,9 @@ def test_argument(path: str, used: str) -> None:
         ("cpp", "int f(Game g) { g.main(); return 0; }\n", False),
         ("java", "class A { public static void main(String[] a) {} }", True),
         ("java", "class A { static public void main(String... a) {} }", True),
-        ("java", "class A { public void main(String[] a) {} }", False),
+        ("java", "class A { public void main(String[] a) {} }", True),
+        ("java", "class A { private void main() {} }", False),
+        ("java", "void main() {}", True),
         ("java", "class A { // public static void main(String[] a)\n}", False),
         ("java", "class A { final public\n  static void main (String[] a) {} }", True),
         ("java", 'class A { String s = """\nstatic void main(\n"""; }', False),
@@ -376,7 +463,7 @@ def test_holds_main(tmp_path: Path, language: str, text: str, holds: bool) -> No
     """A file holds main by the language's own sign of a program's start."""
     path = tmp_path / "source"
     path.write_text(text)
-    assert source_folder.holds_main(path, recipes.recipe(language)) is holds
+    assert bool(source_folder.holds_main(path, recipes.recipe(language))) is holds
 
 
 @pytest.mark.parametrize(
@@ -411,37 +498,56 @@ def test_code_only(text: str, language: str, code: str) -> None:
         ("java", "static " * 30_000),
         ("java", "\n" * 200_000),
         ("java", "package " + "a." * 100_000),
+        ("java", "class A {" * 30_000),
+        ("java", "class A{" * 60_000 + "void main(" * 50_000),
+        ("java", "class A{static void main(" * 40_000),
+        ("java", "{" * 200_000 + "void main(" * 50_000 + "}" * 200_000),
+        ("kotlin", "class A{" * 60_000 + "@JvmStatic fun main(" * 25_000),
+        ("kotlin", "companion object{fun main(" * 40_000),
+        ("csharp", "class A{" * 60_000 + "static void Main(" * 30_000),
+        ("csharp", "namespace a.b{static int Main(" * 30_000),
+        ("kotlin", "@JvmStatic " * 30_000),
+        ("csharp", "namespace a." * 30_000),
         ("c", "main()" * 40_000),
     ],
 )
 def test_reading_a_source_takes_linear_time(
     tmp_path: Path, language: str, text: str
 ) -> None:
-    """Sources shaped to make a backtracking search slow are read in well
-    under a second."""
+    """Sources shaped to make a backtracking search slow, or a list of the
+    types around each main long, are read in well under a second."""
     path = tmp_path / "source"
     path.write_text(text)
+    own = recipes.recipe(language)
     started = time.monotonic()
-    source_folder.holds_main(path, recipes.recipe(language))
-    if language == "java":
-        java.java_declarations(text)
+    source_folder.holds_main(path, own)
+    if own.main_class:
+        own.main_class(text, "Main")
     assert time.monotonic() - started < 1
 
 
-def test_reading_the_folder_past_its_deadline_is_a_compile_error(
-    tmp_path: Path,
+def test_reading_a_folder_that_takes_too_long_is_stopped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Preparing the folder is stopped at its deadline as a failed compile
-    with a line in the log."""
+    """In the middle of one file too, as a failed compile with a line in the
+    log."""
+
+    def endless(*_: object) -> None:
+        while True:
+            pass
+
+    monkeypatch.setattr(build, "PREPARE_SECONDS", 1)
+    monkeypatch.setattr(build, "prepare", endless)
     folder = make_folder(tmp_path / "folder", {"main.py": "pass\n"})
-    with pytest.raises(shared.CompileError) as raised:
-        source_folder.prepare(
-            (folder,), tmp_path / "copy", "python", None, time.monotonic()
-        )
-    assert str(raised.value) == (
-        f"reading the source folder took longer than {source_folder.PREPARE_SECONDS}"
-        " seconds and was stopped"
+    built = build.build(
+        (folder,),
+        "python",
+        None,
+        tmp_path / "work",
+        toolchain=Toolchain(tmp_path, bare()),
     )
+    said = "reading the source folder took longer than 1 seconds and was stopped\n"
+    assert built == build.Built(said, None)
 
 
 def test_a_folder_that_cannot_be_prepared_compiles_nothing(tmp_path: Path) -> None:
@@ -549,6 +655,12 @@ JAVA_MAINS = "class {} {{ public static void main(String[] a) {{}} }}"
             "java",
             "B.java",
         ),
+        (
+            {"A.java": "class A { void main() {} }", "B.java": JAVA_MAINS.format("B")},
+            "java",
+            "B.java",
+        ),
+        ({"A.java": "class A {}", "b.java": "void main() {}"}, "java", "b.java"),
         ({"main.py": "", "b.py": GUARDED}, "python", "b.py"),
         ({"main.c": "", "b.c": "int main() {}"}, "c", "b.c"),
         ({"index.js": "", "main.txt": ""}, "javascript", "index.js"),
@@ -573,12 +685,12 @@ def test_find_entry(
         (
             {"a.py": "", "b.py": ""},
             "python",
-            'checks __name__ == "__main__". Name the starting file main.py,',
+            'holds if __name__ == "__main__". Name the starting file main.py,',
         ),
         (
             {"a.c": "int main(void) { return 0; }", "b.c": "int main() {}"},
             "c",
-            "a.c, b.c each define main. Name the starting file main.c,",
+            "a.c, b.c each hold main. Name the starting file main.c,",
         ),
         ({"notes.txt": "", "data.txt": ""}, "java", "holds no Java source file"),
         (
@@ -613,7 +725,7 @@ def test_find_entry(
         (
             {"main.c": "", "a.c": "int main() {}", "b.c": "int main() {}"},
             "c",
-            "a.c, b.c each define main. Name only one file main, the one that starts:"
+            "a.c, b.c each hold main. Name only one file main, the one that starts:"
             " now main.c has that name.",
         ),
     ],
@@ -678,14 +790,14 @@ def test_a_file_named_main_starts_where_nothing_else_tells(
         (
             {"grader.py": GUARDED},
             {"main.py": GUARDED},
-            'grader.py, main.py each check __name__ == "__main__". Take it out of the'
+            'grader.py, main.py each hold if __name__ == "__main__". Take it out of the'
             " files that don't start, or ask the organisers to say which starts.",
         ),
         (
             {"grader.py": ""},
             {"main.py": ""},
-            'no Python source checks __name__ == "__main__". Ask the organisers to say'
-            " which starts.",
+            'no Python source holds if __name__ == "__main__". Ask the organisers to'
+            " say which starts.",
         ),
     ],
 )
@@ -734,7 +846,7 @@ def test_only_the_entry_keeps_the_start_from_a_contestants_file(
                 "b.py": 'if __name__ == "__main__": pass\n',
             },
             None,
-            "Unicon can't tell which file starts: a.py, b.py each check __name__ =="
+            "Unicon can't tell which file starts: a.py, b.py each hold if __name__ =="
             ' "__main__". Name the starting file main.py, outside any folder, or'
             " send one file.",
         ),
@@ -1453,7 +1565,7 @@ def test_java_with_no_class_to_run_is_a_compile_error(
     }
     outputs = compile_step(tmp_path, files, "java", "B.java")
     assert outputs["main-1"] == {
-        "log": "no class named Main to run; put main in a public class\n",
+        "log": "javac wrote no class Main to run\n",
         "outcome": "compile_error",
     }
 
@@ -1752,6 +1864,22 @@ def test_the_declaration_lists_the_languages_the_recipes_hold() -> None:
     for recipe in recipes.RECIPES.values():
         assert {recipe.uses, recipe.companion} <= {None, *recipes.RECIPES}
         assert bool(recipe.tool and recipe.versions) != bool(recipe.uses)
+
+
+def test_the_declaration_says_how_each_language_starts_compiles_and_runs() -> None:
+    """In its recipe's own words, so a change there that is not written to the
+    declaration fails the test above."""
+    declared = yaml.safe_load(write_languages.DECLARATION.read_text())["languages"]
+    assert declared["cpp"]["compile"].startswith("g++ -x c++ -std=gnu++20 ")
+    assert "-Xmx<memory_limit>m" in declared["java"]["run"].split()
+    assert declared["java"]["start"] == {
+        "endings": [".java"],
+        "mark": "void main",
+        "needs_mark": True,
+        "names": ["main"],
+    }
+    assert declared["javascript"]["start"]["names"] == ["main", "index"]
+    assert [name for name, each in declared.items() if "compile" not in each] == ["r"]
 
 
 def test_a_released_language_is_never_dropped_or_renamed() -> None:

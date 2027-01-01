@@ -774,21 +774,78 @@ def test_a_folder_of_two_mains_runs_the_named_entrys(
         assert printed(work, outputs["main-1"]) == said
 
 
-def test_a_kotlin_entry_without_main_at_its_top_level_is_a_compile_error(
+def test_a_kotlin_entry_without_main_is_a_compile_error(
     tmp_path: Path, run_image: RunImage
 ) -> None:
     """An entry whose file class kotlinc did not write, as one with no
     top-level function, names the class it looked for."""
-    source = {
-        "Main.kt": "object Main { @JvmStatic fun main(args: Array<String>) {} }\n",
-        "other.kt": "fun main() {}\n",
-    }
+    source = {"Main.kt": "object Main\n", "other.kt": "fun main() {}\n"}
     work = tmp_path / "work"
     outputs = run_batch(
         run_image, work, source, "kotlin", [("main-1", "")], entry="Main.kt"
     )
     assert outputs["main-1"]["outcome"] == "compile_error"
     assert "no class MainKt to run" in outputs["main-1"]["log"]
+
+
+MAIN = 'static void main(String[] args) { System.out.println("started"); }'
+NO_CLASS = 'void main() { System.out.println("started"); }\n'
+STARTS = {
+    "a-helper-class-first": f"class Node {{}} class Solution {{ public {MAIN} }}",
+    "a-public-helper": f"public record P() {{}} class Solution {{ public {MAIN} }}",
+    "an-interface": f"package a.b; interface Go {{ {MAIN} }}",
+    "an-enum": f"enum Go {{ ONE; public {MAIN} }}",
+    "a-class-in-a-class": f"class Outer {{ static class Inner {{ {MAIN} }} }}",
+    "a-name-of-any-letters": f"class Größe {{}} class Lösung {{ {MAIN} }}",
+    "an-instance-main": f"class Node {{}} class Solution {{ {NO_CLASS} }}",
+    "no-class": NO_CLASS,
+    "no-class-and-a-record": f"public record Point(int x) {{}} {NO_CLASS}",
+    "no-class-and-one-named-main": f"{NO_CLASS} class Main {{}}",
+}
+"""Java files that start, by what is in them."""
+
+
+@pytest.mark.parametrize("case", sorted(STARTS))
+def test_a_java_file_starts_whatever_its_classes_are_named(
+    tmp_path: Path, run_image: RunImage, case: str
+) -> None:
+    work = tmp_path / "work"
+    source = {"my solution.java": STARTS[case]}
+    outputs = run_batch(run_image, work, source, "java", [("main-1", "")])["main-1"]
+    assert outputs.get("ended") == "finished", outputs
+    assert printed(work, outputs) == "started\n"
+
+
+def test_a_java_folder_starts_at_an_instance_main(
+    tmp_path: Path, run_image: RunImage
+) -> None:
+    source = {
+        "Point.java": "record Point(int x) {}\n",
+        "go.java": "void main() { System.out.println(new Point(3).x()); }\n",
+    }
+    work = tmp_path / "work"
+    outputs = run_batch(run_image, work, source, "java", [("main-1", "")])["main-1"]
+    assert outputs.get("ended") == "finished", outputs
+    assert printed(work, outputs) == "3\n"
+
+
+KOTLIN_STARTS = {
+    "object": "package a\nobject Main {\n"
+    '  @JvmStatic fun main(args: Array<String>) = println("started") }\n',
+    "companion": "class App(val x: Int) { companion object {\n"
+    '  @JvmStatic fun main(args: Array<String>) = println("started") } }\n',
+}
+
+
+@pytest.mark.parametrize("case", sorted(KOTLIN_STARTS))
+def test_a_kotlin_file_starts_at_a_static_main_in_a_type(
+    tmp_path: Path, run_image: RunImage, case: str
+) -> None:
+    work = tmp_path / "work"
+    source = {"main.kt": KOTLIN_STARTS[case]}
+    outputs = run_batch(run_image, work, source, "kotlin", [("main-1", "")])["main-1"]
+    assert outputs.get("ended") == "finished", outputs
+    assert printed(work, outputs) == "started\n"
 
 
 GARBAGE = """

@@ -26,11 +26,15 @@ file of the language, or of several:
 | Language | The one file that | Else, of the files at the top, the one named |
 |---|---|---|
 | C, C++, Rust | defines `main` | `main`, if it defines `main` |
-| Java, Kotlin | declares `static void main`, `fun main` | `Main`, if it declares it |
+| Java, Kotlin | declares `void main`, `fun main` | `Main`, if it declares it |
 | C# | declares `static Main` | `Main`, which may hold top-level statements |
 | Python | checks `__name__ == "__main__"` | `main` |
 | R, Ruby, notebooks | | `main` |
 | JavaScript, TypeScript | | `main`, or `index` when there is no `main` |
+
+In a Java, Kotlin or C# file the type that holds that main starts, whatever
+its name, and the outermost when several do; a Java instance main counts only
+where no file has a static one.
 
 Capitals in the name don't matter. When that leaves none, the program does
 not compile, and `log` says what to do.
@@ -101,9 +105,9 @@ colours are `green`, `red`, `amber`, `yellow`, `blue`, `purple` and `grey`.
 So a checker that declares a `verdict` and a `score` writes
 `/box/out/verdict`, holding `accepted`, and `/box/out/score`, holding `0.5`,
 and ends with exit code 0. No value may have the name of an output of exec's
-own, such as `log` or `stderr`. They are read only when it finished; otherwise, or when one does
-not hold, there are none and `values_error` says why (`<name>.values_error`
-in the `programs` form). That never fails the step.
+own, such as `log` or `stderr`. They are read only when it finished;
+otherwise, or when one does not hold, there are none and `values_error` says
+why (`<name>.values_error` in the `programs` form). That never fails the step.
 
 Its image is the one every grading job runs in: the runner's job
 container, run as root, with git, git-lfs and node for the job's
@@ -115,7 +119,11 @@ them and writes `step/outputs.json`, or `step/skipped` when no run is left.
 Toolchains are not in the image: each one is assembled from the task's
 locked environment and kept in the machine's cache, with the compiled
 programs. A step holds the cache to its end, so a second step on the
-machine waits for it (`src/exec/compile/cache.py`).
+machine waits for it (`src/exec/compile/cache.py`). A task's Python packages
+are compiled as its toolchain is assembled, until 25 seconds after that began,
+downloads included. What is left then stays so on that machine: each run
+compiles it again on its own clock, until the cache drops the toolchain
+(`src/exec/compile/bytecode.py`).
 
 What is here:
 
@@ -184,11 +192,12 @@ Then name that image as `exec` in `deploy/images.json` of
 ## What unicon-platform uses
 
 These are all it may read; the rest is free to change. Nothing here reads
-another repo. The backend's tests compare it with each of the first five, so
+another repo. The backend's tests compare it with each of the first six, so
 change one here first and then the backend, on a branch of the same name.
 
-- `primitive.yaml`: the ports, limits and languages. The backend reads it
-  when it starts.
+- `primitive.yaml`: the ports, limits and languages, each with its tool,
+  versions, how the file that starts is told (`start`), and the command lines
+  it is compiled and run with. The backend reads it when it starts.
 - `contract/jobs/`: the jobs exec is tested on, with only what reaches exec:
   its own step, the lines run in its image, and what a call passes on. The
   backend writes each of these into its own jobs.
@@ -199,6 +208,8 @@ change one here first and then the backend, on a branch of the same name.
   shares a step's output, which the backend works out too.
 - `read` in `exec.values`, and the kinds it gives: how exec reads what a job
   gives each input, which the backend writes.
+- `prepare_folder` in `exec.compile.source_folder` and `CompileError` in
+  `exec.compile.shared`: how exec finds the file that starts.
 - The image, which a site runs and the Standard grading machine is built on,
   and a release's `images.json`, which `deploy/images.json` there names it by.
 - `box-namespace <command>` and `exec --self-test` in the image, below.

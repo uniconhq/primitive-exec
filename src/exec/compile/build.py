@@ -22,7 +22,7 @@ from exec.box import (
     room_kb,
 )
 from exec.compile import cache
-from exec.compile.apart import ChildError, apart
+from exec.compile.apart import ChildError, OutOfTimeError, apart
 from exec.compile.environment import Toolchain, tool
 from exec.compile.recipes import Compile, Recipe, build_memory_kb, recipe
 from exec.compile.shared import (
@@ -33,11 +33,16 @@ from exec.compile.shared import (
     Sources,
     plain_folder,
 )
-from exec.compile.source_folder import PREPARE_SECONDS, prepare
+from exec.compile.source_folder import prepare
 from exec.shared import RUN_PATH, PrimitiveError, no_room
 
 COMPILE_BOX = 0
 COMPILE_SECONDS = 30
+PREPARE_SECONDS = 10
+"""How long reading and copying the source folder may take, before any
+compiler runs. It is linear in the size of the folder, so this is a backstop:
+one that still takes that long is a compile error, never a step killed at its
+time limit."""
 COMPILE_BOX_KB = 2 * BINARY_LIMIT // 1024
 """The compile box's tmpfs: the program at its cap, and as much again for
 the compiler's own files, its objects and Java's classes."""
@@ -98,14 +103,19 @@ def build(
     contestant's may take many times its size to read."""
     work.mkdir()
     copy, made = work / "source", work / "program"
-    deadline = time.monotonic() + PREPARE_SECONDS
     memory_kb = build_memory_kb(language)
     try:
         sources = apart(
-            lambda: prepare(program, copy, language, entry, deadline), memory_kb
+            lambda: prepare(program, copy, language, entry), memory_kb, PREPARE_SECONDS
         )
     except CompileError as error:
         return Built(f"{error}\n", None)
+    except OutOfTimeError:
+        return Built(
+            f"reading the source folder took longer than {PREPARE_SECONDS} seconds"
+            " and was stopped\n",
+            None,
+        )
     except MemoryError, ChildError:
         return Built(
             f"reading the program took more than {memory_kb // 1024} MB of memory"
