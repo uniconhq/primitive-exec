@@ -114,8 +114,8 @@ def a_program(root: Path, name: str, age: int, size: int = 100) -> Path:
 
 
 def an_entry(root: Path, name: str, size: int = 1000) -> Path:
-    """A store entry, `conda/<name>`, one file of `size` bytes."""
-    entry = root / "store" / "conda" / name
+    """A store entry, `packages/<name>`, one file of `size` bytes."""
+    entry = root / cache.STORE / name
     entry.mkdir(parents=True)
     (entry / "file").write_bytes(b"x" * size)
     return entry
@@ -131,10 +131,10 @@ def an_environment(
     folder = root / "envs" / f"{KEYS[name]}-{LINE}"
     (folder / "lib").mkdir(parents=True)
     for entry in entries:
-        os.link(root / "store" / "conda" / entry / "file", folder / "lib" / entry)
+        os.link(root / cache.STORE / entry / "file", folder / "lib" / entry)
     if own:
         (folder / "lib" / "own").write_bytes(b"y" * own)
-    store = [f"conda/{entry}" for entry in entries]
+    store = [f"packages/{entry}" for entry in entries]
     (folder / "ready.json").write_text(json.dumps({"store": store}))
     os.utime(folder, (1000 + age, 1000 + age))
     return folder
@@ -293,31 +293,20 @@ def test_a_cached_compile_that_is_not_whole_and_cannot_be_removed_is_a_miss(
     assert "could not be cached: [Errno 5]" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize(
-    "install",
-    [
-        "environment.install_wheel(root, root)",
-        "environment.install_apart(root, SimpleNamespace(pieces={}, conda=[],"
-        " platform=''))",
-    ],
-    ids=["uv", "conda"],
-)
 def test_a_step_waits_for_a_dead_steps_installer_to_stop_writing(
-    root: Path, tmp_path: Path, start_step: StartStep, install: str
+    root: Path, tmp_path: Path, start_step: StartStep
 ) -> None:
     """An installer may outlive the exec that started it, still writing to the
     store, so the lock is its too."""
-    uv, stop = tmp_path / "uv", tmp_path / "stop"
-    uv.write_text(f"#!/bin/sh\ntouch {tmp_path}/on\nuntil [ -e {stop} ]; do :; done\n")
-    uv.chmod(0o755)
+    stop = tmp_path / "stop"
     killed = start_step(
         f"""
-        async def install_conda(*_):
-            import subprocess
-            subprocess.run([environment.UV])
-        environment.UV = Path("{uv}")
-        environment.install_conda = install_conda
-        {install}
+        def stored(*_):
+            Path("{tmp_path}/on").touch()
+            while not Path("{stop}").exists(): time.sleep(0.01)
+        environment.conda.stored = stored
+        lock = SimpleNamespace(pieces={{}}, conda=[])
+        environment.place_packages(lock, root, None)
         """
     )
     while not (tmp_path / "on").exists():
@@ -394,7 +383,7 @@ def test_two_folders_listing_one_entry_count_it_once_and_keep_it(root: Path) -> 
 
     cache.make_room(total - 1)
     assert not older.exists() and newer.exists()
-    assert (root / "store/conda/python/file").stat().st_nlink == 2
+    assert (root / cache.STORE / "python/file").stat().st_nlink == 2
 
 
 def test_the_last_folder_listing_an_entry_frees_it_and_eviction_stops_once_it_fits(
@@ -411,7 +400,7 @@ def test_the_last_folder_listing_an_entry_frees_it_and_eviction_stops_once_it_fi
     total = 3000 + sum(own_bytes(folder) for folder in (oldest, older, newest))
     cache.make_room(total - own_bytes(oldest) - 1)
     assert not oldest.exists() and not older.exists() and newest.exists()
-    assert names(root / "store/conda") == ["gcc"]
+    assert names(root / cache.STORE) == ["gcc"]
 
 
 def test_an_entry_no_folder_lists_goes_before_any_folder(root: Path) -> None:
@@ -420,51 +409,18 @@ def test_an_entry_no_folder_lists_goes_before_any_folder(root: Path) -> None:
     folder = an_environment(root, "a", age=0, entries=("python",))
     cache.make_room(1000 + own_bytes(folder))
     assert folder.exists()
-    assert names(root / "store/conda") == ["python"]
+    assert names(root / cache.STORE) == ["python"]
 
 
-def test_only_entries_count_and_go_never_a_tools_bookkeeping(root: Path) -> None:
-    """An entry is a folder in rattler's cache, in uv's `archive-v0`, in
-    `wheels/` or in `files/`; the tools' locks and pointers beside them
-    stay."""
-    store = root / "store"
-    entries = ("conda/python", "uv/archive-v0/Xa9", "wheels/" + "a" * 64)
-    for entry in (*entries, "files/" + "b" * 64):
-        (store / entry).mkdir(parents=True)
-        (store / entry / "file").write_bytes(b"x" * 100)
-    (store / "files" / ("b" * 64) / "file").chmod(0o444)
-    (store / "files" / ("b" * 64)).chmod(0o555)
-    for bookkeeping in ("conda/python.lock", "conda/.cache.lock", "uv/.lock"):
-        (store / bookkeeping).write_bytes(b"x" * 40)
-    (store / "uv/wheels-v7/path").mkdir(parents=True)
-    (store / "uv/wheels-v7/path/numpy.rev").write_bytes(b"x" * 40)
+def test_an_entrys_read_only_folders_are_no_hindrance(root: Path) -> None:
+    for name in ("python", "numpy"):
+        entry = root / cache.STORE / name
+        entry.mkdir(parents=True)
+        (entry / "file").write_bytes(b"x" * 100)
+        (entry / "file").chmod(0o444)
+        entry.chmod(0o555)
     cache.make_room(100)
-    left = sorted(
-        str(path.relative_to(store)) for path in store.rglob("*") if path.is_file()
-    )
-    assert len([name for name in left if name.endswith("/file")]) == 1
-    assert [name for name in left if not name.endswith("/file")] == [
-        "conda/.cache.lock",
-        "conda/python.lock",
-        "uv/.lock",
-        "uv/wheels-v7/path/numpy.rev",
-    ]
-
-
-def test_a_freed_uv_entry_takes_the_pointers_that_name_it(root: Path) -> None:
-    """uv trusts its pointer to an unpacked wheel and fails an install
-    whose entry is gone, so freeing an entry removes each `.rev` pointer
-    naming it, and no other."""
-    store = root / "store"
-    (store / "uv/archive-v0/Freed01").mkdir(parents=True)
-    (store / "uv/archive-v0/Freed01/file").write_bytes(b"x" * 100)
-    pointers = store / "uv/wheels-v7/url/f1d6"
-    (pointers / "numpy").mkdir(parents=True)
-    (pointers / "numpy/2.5.4-cp314.rev").write_bytes(b"\x93\xa7Freed01\x01")
-    (pointers / "other.rev").write_bytes(b"\x93\xa7Kept002\x01")
-    cache.make_room(50)
-    assert not (store / "uv/archive-v0/Freed01").exists()
-    assert [path.name for path in pointers.rglob("*.rev")] == ["other.rev"]
+    assert len(list((root / "store").glob("*/*"))) == 1
 
 
 @pytest.mark.parametrize("since_the_start", [True, False])
@@ -477,29 +433,32 @@ def test_an_entry_from_before_the_machine_started_goes_unless_an_environment_lis
     an_entry(root, "listed")
     an_environment(root, "a", age=0, entries=("listed",))
     an_entry(root, "left")
-    pointer = root / "store/uv/wheels-v7/url/f1d6/numpy.rev"
-    pointer.parent.mkdir(parents=True)
-    pointer.write_bytes(b"")
     started = time.time() + (-3600 if since_the_start else 3600)
     monkeypatch.setattr(cache, "machine_started", lambda: started)
     cache.drop_unsure()
     left = ["left", "listed"] if since_the_start else ["listed"]
-    assert names(root / "store/conda") == left
-    assert pointer.exists() == since_the_start
+    assert names(root / cache.STORE) == left
 
 
 def test_the_machine_started_before_now(root: Path) -> None:
     assert an_entry(root, "new").stat().st_ctime > cache.machine_started()
 
 
-def test_what_uv_left_unpacking_is_deleted_and_its_own_files_stay(root: Path) -> None:
-    unpacking = root / "store/uv/.tmpQ3zX9a"
-    (unpacking / "lib").mkdir(parents=True)
-    (unpacking / "lib/file").write_bytes(b"x")
-    (unpacking / "lib").chmod(0o555)
-    (root / "store/uv/.lock").touch()
+@pytest.mark.parametrize(
+    "left", ["conda/python-3.14-0", "uv/archive-v0/Xa9", "wheels/a", "files/a"]
+)
+def test_the_store_an_exec_before_kept_is_deleted(root: Path, left: str) -> None:
+    """The environments that exec made hold links of their own."""
+    unpacked = root / "store" / left
+    unpacked.mkdir(parents=True)
+    (unpacked / "file").write_text("kept")
+    environment = root / "envs/older"
+    environment.mkdir(parents=True)
+    os.link(unpacked / "file", environment / "file")
+    unpacked.chmod(0o555)
     with cache.exclusive():
-        assert names(root / "store/uv") == [".lock"]
+        assert list((root / "store").iterdir()) == []
+        assert (environment / "file").read_text() == "kept"
 
 
 def test_a_folder_counts_each_inode_once(root: Path) -> None:
@@ -539,7 +498,7 @@ def test_a_step_killed_while_it_evicts_leaves_no_half_removed_folder(
     def killed(path: Path) -> None:
         raise KeyboardInterrupt
 
-    for place in ("envs", "store/conda"):
+    for place in ("envs", cache.STORE):
         with monkeypatch.context() as patched:
             patched.setattr(cache, "discard", killed)
             with pytest.raises(KeyboardInterrupt):

@@ -30,6 +30,7 @@ from support import (
     USERNS,
     Check,
     RunImage,
+    assemble_flags,
     declaration,
     limits_of,
     step_flags,
@@ -205,7 +206,7 @@ def programs_check() -> Check:
 
 @pytest.fixture(scope="session")
 def environment_cache(
-    image: str, tmp_path_factory: pytest.TempPathFactory
+    image: str, through: list[str], tmp_path_factory: pytest.TempPathFactory
 ) -> Iterator[str]:
     architecture = docker(
         "image", "inspect", image, "--format", "{{.Architecture}}"
@@ -220,25 +221,9 @@ def environment_cache(
     previous = os.environ.get("UNICON_TEST_LOCK")
     try:
         os.environ["UNICON_TEST_LOCK"] = str(template)
-        docker(
-            "run",
-            "--rm",
-            "--network",
-            "none",
-            "--volume",
-            f"{volume}:/cache",
-            "--volume",
-            f"{archives}:/archives:ro",
-            "--volume",
-            f"{template}:/fixture.json:ro",
-            "--volume",
-            f"{ROOT / 'tests/prepare_environments.py'}:/prepare.py:ro",
-            "--entrypoint",
-            "python3",
-            image,
-            "-I",
-            "/prepare.py",
-        )
+        prepare = ROOT / "tests/prepare_environments.py"
+        flags = assemble_flags(volume, archives, template, prepare)
+        docker("run", "--rm", *flags, image, *through, "python3", "-I", "/prepare.py")
         yield volume
     finally:
         if previous is None:

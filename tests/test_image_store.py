@@ -19,6 +19,7 @@ from support import (
     ROOT,
     RunImage,
     a_wheel,
+    assemble_flags,
     batch_inputs,
     store_of,
     write_lock,
@@ -34,9 +35,9 @@ PYTHON_IMAGE = (
     "python:3.14-slim"
     "@sha256:cad9a2c871761c413caa6fdd6441c783451e740a48aaeba60ae62a8b53525ef6"
 )
-UV_FILES = {"INSTALLER", "REQUESTED", "direct_url.json", "uv_cache.json", "RECORD"}
-"""What uv writes into each `dist-info` folder itself, which exec 3 left
-as the wheel had it or did not write."""
+INSTALLER_FILES = {"INSTALLER", "RECORD"}
+"""What the wheels' installer writes into each `dist-info` folder, which exec
+3 left as the wheel had it or did not write."""
 REFERENCE_PREPARE = """import json, shutil, sys
 from pathlib import Path
 sys.path.insert(0, "/usr/local/lib/unicon-exec")
@@ -57,21 +58,18 @@ for language in lock["languages"]:
 """
 """How exec 3.0.0 assembles a lock of its own version, its pieces under
 `/work/pieces`."""
-BOOKKEEPING = 1 << 20
-"""The most the tools' own bookkeeping may add to the cache beside a
-folder's files and its new store entries: uv's pointers to the wheels it
-unpacked, and the locks both keep."""
 
 
 class Cache:
     """A machine's cache in a Docker volume of its own, the fixture lock's
     pieces at hand, assembled by `image`, each time with no network."""
 
-    def __init__(self, image: str, root: Path) -> None:
+    def __init__(self, image: str, through: list[str], root: Path) -> None:
         architecture = docker(
             "image", "inspect", image, "--format", "{{.Architecture}}"
         ).strip()
         self.image = image
+        self.through = through
         self.root = root
         self.platform = {"arm64": "linux-aarch64", "amd64": "linux-64"}[architecture]
         self.lock = document(self.platform, [FIXTURE])
@@ -96,25 +94,10 @@ class Cache:
                 f"printf '%s\\n' {line} > /usr/local/lib/unicon-exec/toolchain"
                 f" && {script}"
             )
-        docker(
-            "run",
-            "--rm",
-            "--network",
-            "none",
-            "--volume",
-            f"{volume or self.volume}:/cache",
-            "--volume",
-            f"{archives or self.archives}:/archives:ro",
-            "--volume",
-            f"{file}:/fixture.json:ro",
-            "--volume",
-            f"{prepare}:/prepare.py:ro",
-            "--entrypoint",
-            "sh",
-            image or self.image,
-            "-c",
-            script,
-        )
+        cache = volume or self.volume
+        flags = assemble_flags(cache, archives or self.archives, file, prepare)
+        command = [*self.through, "sh", "-c", script]
+        docker("run", "--rm", *flags, image or self.image, *command)
 
     def manifest(self, volume: str | None = None) -> dict[str, Any]:
         """What the cache holds, as `environment_manifest.py` prints it."""
@@ -139,9 +122,9 @@ class Cache:
 
 @pytest.fixture(scope="module")
 def store_cache(
-    image: str, tmp_path_factory: pytest.TempPathFactory
+    image: str, through: list[str], tmp_path_factory: pytest.TempPathFactory
 ) -> Iterator[Cache]:
-    cache = Cache(image, tmp_path_factory.mktemp("store"))
+    cache = Cache(image, through, tmp_path_factory.mktemp("store"))
     try:
         cache.assemble(cache.lock)
         yield cache
@@ -203,28 +186,29 @@ def tagged() -> bool:
 
 def own(path: str) -> bool:
     """Whether `path` is what either assembly writes of its own rather than
-    unpacks: the conda records, the folder's marker, and what uv writes
-    into each `dist-info`."""
+    unpacks: the conda records and rattler's tag, the folder's marker, and what
+    the wheels' installer writes into each `dist-info`."""
     parts = path.split("/")
     return (
         parts[0] == "conda-meta"
-        or path == "ready.json"
+        or path in ("CACHEDIR.TAG", "ready.json")
         or (
             len(parts) > 1
             and parts[-2].endswith(".dist-info")
-            and parts[-1] in UV_FILES
+            and parts[-1] in INSTALLER_FILES
         )
     )
 
 
-def test_each_folder_matches_exec_3s_file_for_file_but_for_uvs_additions(
+def test_each_folder_matches_exec_3s_file_for_file_but_for_what_exec_3_left_out(
     store_cache: Cache, reference_image: str
 ) -> None:
     """Each folder holds what exec 3.0.0 assembled, shebangs among them, but
-    for uv's launchers in `bin/`, each `dist-info`'s files uv writes, and
-    the conda records; and the Maven jars in `lib/java/`, which exec 3 had
-    no lock to place. exec 3.0.0 is given its own lock version, 2, of the
-    same conda packages and wheels."""
+    for the wheels' launchers in `bin/`, their installer's files in each
+    `dist-info`, their bytecode, which exec 3 left each run to compile, and
+    the conda records; and the Maven jars in `lib/java/`, which exec 3 had no
+    lock to place. exec 3.0.0 is given its own lock version, 2, of the same
+    conda packages and wheels."""
     languages = languages_of(store_cache.lock)
     reference_lock = {
         "version": 2,
@@ -274,6 +258,8 @@ def test_each_folder_matches_exec_3s_file_for_file_but_for_uvs_additions(
                 assert path not in before
                 continue
             if path not in before:
+                if "/site-packages/" in path and "__pycache__" in path.split("/"):
+                    continue
                 assert path in new["launchers"], f"{path} is new in the folder"
                 assert after[path][0] == "file"
                 added.append(path)
@@ -338,15 +324,14 @@ def test_a_second_lock_sharing_python_adds_only_its_own_files(
             assert folder["paths"][path][3] == found[3], f"{path} is not shared"
             shared += 1
     entries = set(after["store"]) - set(before["store"])
-    unpacked = {entry for entry in entries if entry.startswith("uv/archive-v0/")}
-    assert entries == {f"wheels/{digest}", *unpacked} and len(unpacked) == 1
+    assert entries == {f"packages/{digest}-python3.15"}
     added = after["bytes"] - before["bytes"]
     expected = folder["own"] + sum(after["store"][entry] for entry in entries)
     print(
         f"\nsecond lock: {added} bytes added, {folder['own']} of its own files, "
         f"{expected - folder['own']} of new store entries, {shared} files shared"
     )
-    assert expected <= added <= expected + BOOKKEEPING
+    assert added == expected
 
     line = hashlib.sha256(b"another toolchain line").hexdigest()
     store_cache.assemble(lock, archives, line=line)
@@ -357,7 +342,7 @@ def test_a_second_lock_sharing_python_adds_only_its_own_files(
     added = again["bytes"] - after["bytes"]
     own_bytes = again["folders"][name]["own"]
     print(f"another line: {added} bytes added, {own_bytes} of its own files")
-    assert own_bytes <= added <= own_bytes + BOOKKEEPING
+    assert added == own_bytes
 
 
 def test_a_store_on_another_mount_fails_the_assembly_rather_than_copy(
@@ -365,8 +350,7 @@ def test_a_store_on_another_mount_fails_the_assembly_rather_than_copy(
 ) -> None:
     """A store the folders cannot link from, here a volume of its own on
     `/cache/store`, as a mount is to `link()` though both lie on one disk,
-    makes both tools copy, and the step fails naming the copied file,
-    rather than fill the cache with copies."""
+    fails the step rather than fill the cache with copies."""
     work = tmp_path / "work"
     batch_inputs(work, "print(42)\n", [("copied", "")])
     python = languages_of(store_cache.lock)["python"]
@@ -386,17 +370,16 @@ def test_a_store_on_another_mount_fails_the_assembly_rather_than_copy(
         for volume in (cache, store):
             docker("volume", "rm", "--force", volume)
     assert set(answer) == {"schema_version", "error"}
-    assert "was copied rather than linked from the machine's store" in answer["error"]
+    assert "could not be assembled: Invalid cross-device link" in answer["error"]
 
 
 def test_a_lock_whose_entries_eviction_freed_assembles_whole_again(
-    image: str, tmp_path_factory: pytest.TempPathFactory
+    image: str, through: list[str], tmp_path_factory: pytest.TempPathFactory
 ) -> None:
-    """Eviction removes a folder and frees the store entries it listed,
-    uv's pointers to them with them and the tools' other bookkeeping,
-    rattler's locks among it, left. The lock then assembles offline again,
+    """Eviction removes a folder and frees the store entries it listed. The
+    lock then assembles offline again,
     file for file as before, from entries unpacked anew."""
-    cache = Cache(image, tmp_path_factory.mktemp("evicted"))
+    cache = Cache(image, through, tmp_path_factory.mktemp("evicted"))
     try:
         python = languages_of(cache.lock)["python"]
         lock = document(cache.platform, [])
@@ -426,9 +409,7 @@ def test_a_lock_whose_entries_eviction_freed_assembles_whole_again(
     finally:
         docker("volume", "rm", "--force", cache.volume)
     (again,) = after["folders"].values()
-    assert set(after["store"]) & set(before["store"]) == {
-        entry for entry in before["store"] if not entry.startswith("uv/")
-    }
+    assert set(after["store"]) == set(before["store"])
     shapes = {
         path: shape(found) for path, found in folder["paths"].items() if not own(path)
     }
@@ -439,7 +420,7 @@ def test_a_lock_whose_entries_eviction_freed_assembles_whole_again(
 
 def test_the_fixture_assembles_with_no_network(store_cache: Cache) -> None:
     """Each language of the fixture lock was assembled in a container with
-    no network, uv told to stay offline, from the pieces alone."""
+    no network, from the pieces alone."""
     folders = store_cache.manifest()["folders"].values()
     assert {folder["fingerprint"] for folder in folders} >= {
         entry["fingerprint"] for entry in languages_of(store_cache.lock).values()

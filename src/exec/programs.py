@@ -24,7 +24,6 @@ from exec.box import (
     Program,
     Run,
     Shown,
-    box_size_kb,
     box_users,
     check_memory,
     fresh_box,
@@ -101,6 +100,15 @@ class Compiled:
         )
 
 
+def box_size_kb(entry: Entry, program_kb: int) -> int:
+    """The size of a program's box tmpfs: its box's memory, which holds what
+    the program writes there before the size does, as every page it writes
+    is charged to the box's memory, plus the program, which is charged to
+    exec's. Its data is bound, not copied, so takes none."""
+    headroom_kb = recipe(entry.source.language).headroom_kb
+    return entry.memory_limit_kb + headroom_kb + program_kb
+
+
 def run_batch(root: Path, items: list[Item]) -> list[dict[str, object]]:
     """Compile each source of the batch once, then run the items one after
     another, each in a fresh set of boxes, and return one outputs entry per
@@ -167,11 +175,7 @@ def run_batch(root: Path, items: list[Item]) -> list[dict[str, object]]:
         }
         for item in items:
             needed = sum(
-                box_size_kb(
-                    entry,
-                    compiled[entry.source].box_kb(),
-                    recipe(entry.source.language),
-                )
+                box_size_kb(entry, compiled[entry.source].box_kb())
                 for entry in item.programs
             )
             check_memory(needed, memory_kb, item.run)
@@ -246,7 +250,7 @@ def run_item(
     read_ahead(entry.data.values())
     if entry.gpus:
         wipe_gpus()
-    with fresh_box(BOX, box_size_kb(entry, own.box_kb(), recipe(own.language))) as box:
+    with fresh_box(BOX, box_size_kb(entry, own.box_kb())) as box:
         fill_box(item, entry, own, box.folder)
         run = execute(entry, own, box, output / STDOUT, item.output_limit, data)
         fits = gather(box.folder / OUTBOX, output, item.output_limit, OUTBOX_FILES)
@@ -370,9 +374,7 @@ def run_programs(
         for number, entry in enumerate(item.programs):
             own = compiled[entry.source]
             box = stack.enter_context(
-                fresh_box(
-                    number, box_size_kb(entry, own.box_kb(), recipe(own.language))
-                )
+                fresh_box(number, box_size_kb(entry, own.box_kb()))
             )
             each = Running(
                 entry=entry,

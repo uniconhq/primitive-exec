@@ -15,6 +15,7 @@ Source = "https://github.com/uniconhq/primitive-exec"
 # there from requirements.txt. These are the tools that check it.
 [dependency-groups]
 dev = [
+    "installer==1.1.0",
     "jsonschema==4.26.0",
     "mypy==2.3.1",
     "py-rattler==0.28.1",

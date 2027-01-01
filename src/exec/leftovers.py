@@ -8,7 +8,6 @@ from pathlib import Path
 
 from exec.box import BOX_ROOT, LOCK_ROOT, STEP_CGROUP, unmount
 from exec.compile.cache import discard
-from exec.compile.environment import ENV
 from exec.shared import PrimitiveError
 
 OWN_CGROUP = Path("/proc/self/cgroup")
@@ -17,9 +16,9 @@ KILL_SECONDS = 10
 
 def clear() -> None:
     """Kill what an earlier step left running, its exec included, and remove
-    its boxes, its temporary files and its `/env`. A container started again
-    has the files alone. A step that finds itself in the step's cgroup is an
-    exec started again beside the first, in the one job, and leaves them."""
+    its boxes and its temporary files. A container started again has the files
+    alone. A step that finds itself in the step's cgroup is an exec started
+    again beside the first, in the one job, and leaves them."""
     if "::/step/" in OWN_CGROUP.read_text():
         return
     try:
@@ -31,7 +30,7 @@ def clear() -> None:
             if box.is_mount():
                 unmount(box)
         left = Path(tempfile.gettempdir()).glob("exec-*")
-        for path in (BOX_ROOT, LOCK_ROOT, ENV, *left):
+        for path in (BOX_ROOT, LOCK_ROOT, *left):
             discard(path)
     except OSError as error:
         raise PrimitiveError(

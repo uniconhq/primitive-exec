@@ -43,7 +43,6 @@ until ls /var/local/lib/isolate/*/box/tmp/left >/dev/null 2>&1; do sleep 0.1; do
 kill -9 $step
 wait $step || true
 touch /tmp/exec-file
-ln -sfn /nowhere /env
 python3 -I /run_document.py /work/second
 echo "programs $(cat $(find /sys/fs/cgroup/step -name cgroup.procs) | wc -l)"
 echo "boxes $(grep -c /var/local/lib/isolate /proc/mounts)"

@@ -19,9 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Literal
 
-from exec.compile.recipes import Recipe
 from exec.excerpt import Excerpt
-from exec.inputs import Entry
 from exec.shared import PrimitiveError, form
 
 DATA_MODE = 0o444
@@ -315,14 +313,6 @@ def room_kb() -> int:
     the base memory `primitive.yaml` gives a step. A language's install
     runs in a child process that has ended before the first box."""
     return int(form("build")["limits"]["memory_mb"]) * 1024
-
-
-def box_size_kb(entry: Entry, program_kb: int, own: Recipe) -> int:
-    """The size of a program's box tmpfs: its box's memory, which holds what
-    the program writes there before the size does, as every page it writes
-    is charged to the box's memory, plus the program, which is charged to
-    exec's. Its data is bound, not copied, so takes none."""
-    return entry.memory_limit_kb + own.headroom_kb + program_kb
 
 
 def check_memory(needed_kb: int, memory_kb: int, run: str) -> None:

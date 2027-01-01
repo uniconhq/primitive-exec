@@ -11,7 +11,7 @@ import stat
 from pathlib import Path
 
 CACHE = Path("/cache")
-ENTRIES = ("conda", "uv/archive-v0", "wheels", "files")
+STORE = CACHE / "store/packages"
 
 
 def main() -> None:
@@ -53,22 +53,20 @@ def main() -> None:
             "own": own,
         }
     store = {}
-    for kind in ENTRIES:
-        place = CACHE / "store" / kind
-        for entry in sorted(place.iterdir()) if place.is_dir() else []:
-            if entry.is_dir() and not entry.name.startswith("."):
-                store[f"{kind}/{entry.name}"] = counted(entry)
+    for entry in sorted(STORE.iterdir()) if STORE.is_dir() else []:
+        if entry.is_dir() and not entry.name.startswith("."):
+            store[f"packages/{entry.name}"] = counted(entry)
     used = counted(CACHE / "envs", CACHE / "store")
     print(json.dumps({"folders": folders, "store": store, "bytes": used}))
 
 
 def launchers(folder: Path) -> list[str]:
-    """The files in `folder`'s `bin/` that a `dist-info` uv installed
-    lists in its `RECORD`."""
+    """The files in `folder`'s `bin/` that a wheel's `dist-info` lists in its
+    `RECORD`."""
     found = []
     for dist in folder.glob("lib/python*/site-packages/*.dist-info"):
         installer = dist / "INSTALLER"
-        if not installer.is_file() or installer.read_text().strip() != "uv":
+        if not installer.is_file() or installer.read_text().strip() != "installer":
             continue
         for row in (dist / "RECORD").read_text().splitlines():
             installed = Path(os.path.normpath(dist.parent / row.partition(",")[0]))

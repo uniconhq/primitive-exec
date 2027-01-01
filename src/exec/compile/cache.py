@@ -40,17 +40,13 @@ that many times 32 MB past its cap."""
 FOLDERS = ("programs", "envs")
 """Where each folder is a compiled program or an environment, its mtime when
 a step last used it."""
-UV_ARCHIVES = "store/uv/archive-v0"
-STORE = ("store/conda", UV_ARCHIVES, "store/wheels", "store/files")
-"""Where each folder is one entry of the store. Everything else in the store
-is a tool's own bookkeeping, which eviction leaves alone but for
-`UV_POINTERS`."""
-UV_POINTERS = "store/uv/wheels-v7"
-"""Where uv keeps a `.rev` file naming each entry it unpacked. uv trusts a
-pointer without looking for its entry, so an entry goes with its pointers."""
+STORE = "store/packages"
+"""Where each folder is one entry of the store: a package's files, unpacked."""
+FORMER_STORE = ("store/conda", "store/uv", "store/wheels", "store/files")
+"""Where an exec before this one kept them. The environments it made hold
+links of their own to the files."""
 UNFINISHED = ".unfinished-"
 """How the name of a folder being made or removed starts."""
-UV_UNFINISHED = "store/uv/.tmp*"
 TOOLCHAIN = Path("/usr/local/lib/unicon-exec/toolchain")
 """One line written when the image is built, a SHA-256 of its toolchain.
 Two images that compile or assemble differently never share a compiled
@@ -61,9 +57,8 @@ RESULT_LIMIT = 8 * LOG_LIMIT
 worst, and three short values."""
 FETCH_SECONDS = 60
 """How long a piece's fetch waits on each read."""
-WHEEL_NAME = re.compile(r"^[A-Za-z0-9_.+!-]+\.whl$")
 STORED_JAR = "file.jar"
-"""A Maven jar's one file in its store entry, `store/files/<sha256>/`."""
+"""A Maven jar's one file in its store entry."""
 NPM_UNPACKED = 300 * 1024 * 1024
 """The most an npm package's files may take unpacked, which a tarball of
 the environment lock's size and SHA-256 could still pass."""
@@ -91,14 +86,12 @@ def exclusive() -> Iterator[None]:
             )
             fcntl.flock(lock, fcntl.LOCK_EX)
         # Should exec die, the lock lasts until its child that writes to the
-        # store ends too: the conda installer, a fork, keeps it as it is, and
-        # uv inherits it (`install_wheel`).
-        os.set_inheritable(lock, True)
-        for left in unfinished():
+        # store ends too: an installer is a fork, so it holds the lock as well.
+        for left in (*unfinished(), *(CACHE / each for each in FORMER_STORE)):
             discard(left)
         if disk_short():
             make_room(limit)
-        before = set(finished("envs", *STORE))
+        before = set(finished("envs", STORE))
         held = len(finished("programs"))
         try:
             yield
@@ -106,7 +99,7 @@ def exclusive() -> Iterator[None]:
             try:
                 now = len(finished("programs"))
                 many = now // MEASURED_EVERY > held // MEASURED_EVERY
-                if many or set(finished("envs", *STORE)) - before:
+                if many or set(finished("envs", STORE)) - before:
                     make_room(limit)
             except OSError as error:
                 # The runs have ended, so their results stand.
@@ -128,8 +121,8 @@ def finished(*places: str) -> list[Path]:
 
 
 def unfinished() -> list[Path]:
-    places = [f"{place}/{UNFINISHED}*" for place in (*FOLDERS, *STORE)]
-    return [path for each in (*places, UV_UNFINISHED) for path in CACHE.glob(each)]
+    places = (*FOLDERS, STORE)
+    return [path for each in places for path in CACHE.glob(f"{each}/{UNFINISHED}*")]
 
 
 @contextlib.contextmanager
@@ -181,7 +174,7 @@ def make_room(limit: int) -> None:
     sizes = {folder: folder_size(folder, linked=False) for folder in folders}
     together = {folder: [folder] for folder in folders}
     unlinked = []
-    for entry in finished(*STORE):
+    for entry in finished(STORE):
         sizes[entry] = folder_size(entry)
         if entry in last_to_link:
             together[last_to_link[entry]].append(entry)
@@ -192,8 +185,6 @@ def make_room(limit: int) -> None:
         if used <= limit and not disk_short():
             break
         for path in group:
-            if path.parent == CACHE / UV_ARCHIVES:
-                forget_unpacked(path.name)
             remove(path)
             used -= sizes[path]
 
@@ -204,16 +195,9 @@ def drop_unsure() -> None:
     that no environment lists. An environment lists its entries only once
     they are on the disk, and a step that died can have left the rest."""
     listed = {entry for folder in finished("envs") for entry in linked_entries(folder)}
-    unsure = [
-        entry
-        for entry in finished(*STORE)
-        if entry not in listed and entry.stat().st_ctime < machine_started()
-    ]
-    if unsure:
-        # uv fails on a pointer that is not whole, and makes each again.
-        discard(CACHE / UV_POINTERS)
-    for entry in unsure:
-        remove(entry)
+    for entry in finished(STORE):
+        if entry not in listed and entry.stat().st_ctime < machine_started():
+            remove(entry)
 
 
 def machine_started() -> float:
@@ -258,14 +242,6 @@ def folder_size(folder: Path, linked: bool = True) -> int:
         for inode, (size, links) in sizes.items()
         if linked or inside[inode] == links
     )
-
-
-def forget_unpacked(entry: str) -> None:
-    """Remove each uv pointer naming `entry`, so uv unpacks the wheel again
-    rather than trust an entry that is gone."""
-    for pointer in (CACHE / UV_POINTERS).rglob("*.rev"):
-        if entry.encode() in pointer.read_bytes():
-            pointer.unlink()
 
 
 @dataclass(frozen=True)
@@ -428,48 +404,29 @@ def holds(path: Path, piece: dict[str, Any]) -> bool:
     )
 
 
-def stored_wheels(
-    links: dict[str, str], wheels: list[dict[str, Any]], fetched: Path
-) -> list[Path]:
-    """Each of an environment lock's `wheels` at its path in the store, as uv
-    is always handed it. uv keys a wheel it has unpacked by its file's path
-    and inode change time, so a wheel is written there once and never touched
-    after, not even its mode or times, or uv would unpack it again."""
-    stored = []
-    for wheel in wheels:
-        digest, name = wheel["sha256"], wheel["file_name"]
-        if not DIGEST.fullmatch(digest) or not WHEEL_NAME.fullmatch(name):
-            raise PrimitiveError("the environment names an unsafe wheel piece")
-        entry = CACHE / "store" / "wheels" / digest
-        if not holds(entry / name, wheel):
-            source = fetch(links, wheel, fetched)
-            with making(entry) as folder:
-                shutil.copyfile(source, folder / name)
-                (folder / name).chmod(0o444)
-        stored.append(entry / name)
-    return stored
-
-
 def stored_file(
     links: dict[str, str],
     piece: dict[str, Any],
     unpack: Callable[[Path, Path], None],
     fetched: Path,
+    kind: str,
 ) -> Path:
-    """The store entry of a Maven or npm `piece`, unpacked by `unpack`."""
+    """The store entry of a locked `piece`, unpacked by `unpack`. It is named by
+    the file's SHA-256 and the `kind` of package it was unpacked as, since one
+    file may be locked as two kinds, and each has other files."""
     digest = piece["sha256"]
     if not DIGEST.fullmatch(digest):
         raise PrimitiveError("the environment names an unsafe file piece")
-    entry: Path = CACHE / "store" / "files" / digest
+    entry: Path = CACHE / STORE / f"{digest}-{kind}"
     if entry.is_dir():
         return entry
     source = fetch(links, piece, fetched)
     with making(entry) as folder:
         unpack(source, folder)
         for directory, _, names in folder.walk(top_down=False):
-            for name in names:
-                path = directory / name
-                path.chmod(0o555 if path.stat().st_mode & 0o111 else 0o444)
+            for path in (directory / name for name in names):
+                if not path.is_symlink():
+                    path.chmod(0o555 if path.stat().st_mode & 0o111 else 0o444)
             directory.chmod(0o555)
     return entry
 

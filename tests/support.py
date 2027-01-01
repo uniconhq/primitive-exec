@@ -4,14 +4,17 @@ import ast
 import base64
 import hashlib
 import inspect
+import io
 import json
 import math
 import os
 import platform
 import re
+import stat
+import tarfile
 import textwrap
 import zipfile
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -74,7 +77,7 @@ SCORE = {"values": {"score": {"better": "higher", "at_least": 0, "at_most": 1}}}
 def a_wheel(folder: Path, name: str, files: dict[str, str]) -> Path:
     """A wheel of `name` 1.0 in `folder`, for any Python, holding `files`
     and its `dist-info`, each file's hash in its `RECORD`, as an installer
-    reads one."""
+    reads one. A file that starts with `#!` is executable."""
     dist = f"{name}-1.0.dist-info"
     content = files | {
         f"{dist}/METADATA": f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\n",
@@ -89,9 +92,72 @@ def a_wheel(folder: Path, name: str, files: dict[str, str]) -> Path:
     wheel = folder / f"{name}-1.0-py3-none-any.whl"
     with zipfile.ZipFile(wheel, "w") as archive:
         for path, text in content.items():
-            archive.writestr(path, text)
+            member = zipfile.ZipInfo(path)
+            mode = 0o755 if text.startswith("#!") else 0o644
+            member.external_attr = (stat.S_IFREG | mode) << 16
+            archive.writestr(member, text)
         archive.writestr(f"{dist}/RECORD", "\n".join([*rows, f"{dist}/RECORD,,"]))
     return wheel
+
+
+def a_conda_package(
+    folder: Path,
+    name: str,
+    files: Mapping[str, str | bytes],
+    links: Mapping[str, str] | None = None,
+    listed: Mapping[str, dict[str, str]] | None = None,
+    noarch: str | None = None,
+    depends: Sequence[str] = (),
+    version: str = "1.0",
+) -> dict[str, Any]:
+    """A conda package of `name` in `folder`, for any platform, holding
+    `files` and the symbolic `links`, named by its SHA-256, and the piece a
+    lock lists it as. A file that starts with `#!` is executable. `listed` is
+    what the package's list says of a path beside or in place of what it is,
+    one of `noarch` "python" is for any Python, and it `depends` on others."""
+    links, listed = links or {}, listed or {}
+    held = {
+        path: each.encode() if isinstance(each, str) else each
+        for path, each in files.items()
+    }
+    record = {"name": name, "version": version, "build": "0", "build_number": 0}
+    record |= {"depends": list(depends), "subdir": "noarch"}
+    record |= {"noarch": noarch} if noarch else {}
+    paths: list[dict[str, Any]] = [
+        {
+            "_path": path,
+            "path_type": "hardlink",
+            "sha256": hashlib.sha256(content).hexdigest(),
+            "size_in_bytes": len(content),
+        }
+        for path, content in held.items()
+        if not path.startswith("info/")
+    ]
+    paths += [{"_path": path, "path_type": "softlink"} for path in links]
+    paths = [path | listed.get(path["_path"], {}) for path in paths]
+    held |= {
+        "info/index.json": json.dumps(record).encode(),
+        "info/paths.json": json.dumps({"paths_version": 1, "paths": paths}).encode(),
+        "info/files": "".join(f"{path}\n" for path in [*files, *links]).encode(),
+    }
+    package = folder / f"{name}-{version}-0.tar.bz2"
+    with tarfile.open(package, "w:bz2") as archive:
+        for path, target in links.items():
+            link = tarfile.TarInfo(path)
+            link.type, link.linkname = tarfile.SYMTYPE, target
+            archive.addfile(link)
+        for path, content in held.items():
+            if path in links or path.split("/")[0] in links:
+                continue
+            member = tarfile.TarInfo(path)
+            member.size = len(content)
+            member.mode = 0o755 if content.startswith(b"#!") else 0o644
+            archive.addfile(member, io.BytesIO(content))
+    digest = hashlib.sha256(package.read_bytes()).hexdigest()
+    size = package.stat().st_size
+    package.rename(folder / digest)
+    piece = {"sha256": digest, "file_name": package.name, "size": size}
+    return piece | {"record": record}
 
 
 class Task(str):
@@ -385,6 +451,18 @@ def step_flags(limits: dict[str, int]) -> list[str]:
         f"--env=UNICON_CACHE_CAP_BYTES={CACHE_CAP_BYTES}",
         f"--env=UNICON_STEP_MEMORY_MB={limits['memory_mb']}",
     ]
+
+
+def assemble_flags(volume: str, archives: Path, lock: Path, prepare: Path) -> list[str]:
+    """The docker run flags to assemble the toolchains of `lock` from
+    `archives` into the cache `volume` with the script `prepare`, as a step
+    does, so exec can make its boxes."""
+    flags = [*step_flags({"memory_mb": int(STEP_MEMORY_MB), "pids": 160})]
+    flags += ["--network", "none", "--volume", f"{volume}:/cache"]
+    flags += ["--volume", f"{archives}:/archives:ro"]
+    flags += ["--volume", f"{lock}:/fixture.json:ro"]
+    flags += ["--volume", f"{USERNS}:/userns.py:ro"]
+    return [*flags, "--volume", f"{prepare}:/prepare.py:ro"]
 
 
 SOURCE_NAMES = {

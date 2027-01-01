@@ -31,6 +31,7 @@ from support import (
     USERNS,
     Check,
     RunImage,
+    a_conda_package,
     a_wheel,
     batch_inputs,
     batch_ports,
@@ -1123,6 +1124,7 @@ def test_a_locked_wheel_is_importable_by_the_box_user_from_read_only_env(
 import example
 assert os.statvfs('/env').f_flag & os.ST_RDONLY
 assert example.answer == 42
+assert os.path.isfile(example.__spec__.cached)
 print('42')
 """
     batch_inputs(work, source, [("main-wheel", "")], memory_limit=128)
@@ -1162,19 +1164,20 @@ print('42')
 
 
 MARKER_PTH = (
-    'import os; open("/work/pth-ran" if os.path.isdir("/work") else "/tmp/pth-ran",'
+    'import os; open(("/work" if os.path.isdir("/work") else "/tmp") + "/{}-ran",'
     ' "w").close()\n'
 )
 """A `.pth` file, which Python runs as it starts: outside a box it leaves
 a mark in the step folder, inside one in the box's own `/tmp`."""
 
 
-def test_no_locked_wheels_code_runs_outside_a_box(
+def test_no_locked_packages_code_runs_outside_a_box(
     tmp_path: Path, run_image: RunImage, image: str
 ) -> None:
-    """A locked wheel's `.pth` file runs whenever the toolchain's Python
-    starts, so exec never starts that Python outside a box once a wheel is
-    installed: the mark is left in the program's box alone."""
+    """A locked package's `.pth` file runs whenever the toolchain's Python
+    starts as usual, so exec starts that Python outside a box without them:
+    the mark of a wheel and of a conda package is left in the program's box
+    alone."""
     import hashlib
     import secrets
     import shutil
@@ -1183,7 +1186,7 @@ def test_no_locked_wheels_code_runs_outside_a_box(
     from toolchains import document, downloaded, languages_of
 
     work = tmp_path / "work"
-    source = "import os\nprint(os.path.exists('/tmp/pth-ran'))\n"
+    source = "import os\nprint(sorted(os.listdir('/tmp')))\n"
     batch_inputs(work, source, [("main-pth", "")], memory_limit=128)
     pieces = store_of(work)
     platform = json.loads(docker("image", "inspect", image))[0]["Architecture"]
@@ -1192,7 +1195,10 @@ def test_no_locked_wheels_code_runs_outside_a_box(
     archives = downloaded(platform)
     for record in entry["conda"]:
         shutil.copyfile(archives / record["sha256"], pieces / record["sha256"])
-    wheel = a_wheel(work, "marker", {"marker.pth": MARKER_PTH})
+    site = "lib/python3.15/site-packages"
+    marked = {f"{site}/conda.pth": MARKER_PTH.format("conda")}
+    entry["conda"].append(a_conda_package(pieces, "marker", marked))
+    wheel = a_wheel(work, "marker", {"marker.pth": MARKER_PTH.format("wheel")})
     digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
     piece = {"sha256": digest, "file_name": wheel.name, "size": wheel.stat().st_size}
     wheel.rename(pieces / digest)
@@ -1205,17 +1211,16 @@ def test_no_locked_wheels_code_runs_outside_a_box(
     finally:
         docker("volume", "rm", "--force", volume)
     assert outputs["main-pth"].get("ended") == "finished", outputs["main-pth"]["log"]
-    assert printed(work, outputs["main-pth"]) == "True\n"
-    assert not (work / "pth-ran").exists()
+    assert printed(work, outputs["main-pth"]) == "['conda-ran', 'wheel-ran']\n"
+    assert not list(work.glob("*-ran"))
 
 
 def test_wheels_sharing_a_file_and_bundling_others_install_alike_on_every_machine(
     tmp_path: Path, run_image: RunImage, image: str
 ) -> None:
     """As eth_abi and eth_rlp both ship `docs/conf.py`, and setuptools the
-    RECORD of each package it bundles, which uv copies rather than links. The
-    last wheel of the lock wins the shared file, whichever of them the
-    machine's store held before."""
+    RECORD of each package it bundles. The last wheel of the lock wins the
+    shared file, whichever of them the machine's store held before."""
     import hashlib
     import secrets
     import shutil
@@ -1298,6 +1303,7 @@ def test_a_missing_toolchain_archive_is_a_step_fault(
     lock = json.loads(path.read_bytes())
     (languages,) = lock["sets"]["task"].values()
     languages["python"]["fingerprint"] = "e" * 64
+    languages["python"]["conda"][0]["sha256"] = "e" * 64
     path.write_text(json.dumps(lock))
     answer = run_image(work)
     assert answer["error"].startswith("the environment piece ")
@@ -1371,8 +1377,8 @@ def toolchain_command() -> str:
 
 def test_the_toolchain_line_hashes_every_file_exec_assembles_with(image: str) -> None:
     """The line changes with any file under /usr/local/lib/unicon-exec,
-    rattler's and uv's among them, and not with the bytecode compileall
-    wrote, which holds the time it was written."""
+    rattler's and the wheel installer's among them, and not with the bytecode
+    compileall wrote, which holds the time it was written."""
     folder = "/usr/local/lib/unicon-exec"
 
     def line(change: str) -> str:
@@ -1393,6 +1399,6 @@ def test_the_toolchain_line_hashes_every_file_exec_assembles_with(image: str) ->
     ).stdout.strip()
     assert len(built) == 64 and line("") == built
     assert line(f"echo >> {folder}/rattler/__init__.py && ") != built
-    assert line(f"echo >> {folder}/bin/uv && ") != built
+    assert line(f"echo >> {folder}/installer/__init__.py && ") != built
     bytecode = f"for f in $(find {folder} -name '*.pyc'); do echo >> $f; done && "
     assert line(bytecode) == built

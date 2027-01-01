@@ -59,7 +59,7 @@ RUN apt-get update \
 # no link reaches a step's files.
 RUN git config --system core.symlinks false
 
-# The installer and YAML reader are private to exec; every program toolchain
+# The installers and YAML reader are private to exec; every program toolchain
 # comes from its lock.
 COPY --from=installer /rattler/ /usr/local/lib/unicon-exec/
 
